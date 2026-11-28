@@ -4,6 +4,8 @@ on:
     branches: [seamless-streaming]
     paths:
       - 'seamless-port/tpu_full_encoder.py'
+      - 'seamless-port/tpu_encoder_specialize.py'
+      - 'seamless-port/test_tpu_encoder_specialize.py'
       - '.github/workflows/seamless-tpu-full-encoder.yml'
   workflow_dispatch:
 permissions:
@@ -33,6 +35,8 @@ jobs:
           git clone https://github.com/facebookresearch/seamless_communication.git /tmp/meta-seamless
           git -C /tmp/meta-seamless checkout 9a081e935c29c6b1e0e05bcbf3fcb623ad306524
           python -m pip install -e /tmp/meta-seamless 'numpy<2' 'onnx==1.16.2' 'onnxruntime==1.18.1'
+      - name: Verify static shape specialization on a small external-data graph
+        run: python -m unittest discover -s seamless-port -p test_tpu_encoder_specialize.py
       - name: Prepare real speech calibration and original encoder
         run: |
           set -o pipefail
@@ -44,6 +48,10 @@ jobs:
           python -u seamless-port/export_components.py encoder model-check 2>&1 | tee encoder-report/export.log
           python -u seamless-port/tpu_full_encoder.py reference model-check/encoder.onnx encoder-report
           cp model-check/encoder.validated.json encoder-report/
+      - name: Freeze the real encoder input shape and fold static shape arithmetic
+        run: |
+          set -o pipefail
+          python -u seamless-port/tpu_encoder_specialize.py model-check/encoder.onnx encoder-report model-check/encoder.static.onnx 2>&1 | tee encoder-report/specialization.log
       - name: Install isolated TFLite converter environment
         run: |
           python -m venv /tmp/tflite-env
@@ -56,7 +64,7 @@ jobs:
           OMP_NUM_THREADS: '4'
         run: |
           set -o pipefail
-          /tmp/tflite-env/bin/onnx2tf -i model-check/encoder.onnx -o converted -ois fbank:1,1332,80 -kat fbank -oiqt -iqd int8 -oqd int8 -cind fbank encoder-report/calibration.npy '[0.0]' '[1.0]' -v info 2>&1 | tee encoder-report/conversion.log
+          /tmp/tflite-env/bin/onnx2tf -i model-check/encoder.static.onnx -o converted -nuo -nuonag -kat fbank -oiqt -iqd int8 -oqd int8 -cind fbank encoder-report/calibration.npy '[0.0]' '[1.0]' -v info 2>&1 | tee encoder-report/conversion.log
       - name: Check fixed shape, integer IO and real encoder output
         run: |
           /tmp/tflite-env/bin/python -u seamless-port/tpu_full_encoder.py screen converted encoder-report
@@ -73,6 +81,7 @@ jobs:
             encoder-report/*.json
             encoder-report/*.log
             encoder-report/*.txt
+            converted/*auto.json
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
