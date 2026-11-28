@@ -80,7 +80,10 @@ def screen(directory, out):
                 (out/(stem+".cpu-output.bin")).write_bytes(raw.tobytes())
                 import shutil
                 shutil.copyfile(model,out/model.name)
-                row["sha256"]=hashlib.file_digest(open(out/model.name,"rb"),"sha256").hexdigest()
+                digest=hashlib.sha256()
+                with (out/model.name).open("rb") as stream:
+                    for chunk in iter(lambda:stream.read(1024*1024),b""):digest.update(chunk)
+                row["sha256"]=digest.hexdigest()
         except Exception as e:
             row["error"]=repr(e);row["host_screen_pass"]=False
         reports.append(row);print(json.dumps(row),flush=True)

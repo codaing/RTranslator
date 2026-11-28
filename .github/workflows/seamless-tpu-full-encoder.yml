@@ -47,7 +47,7 @@ jobs:
       - name: Install isolated TFLite converter environment
         run: |
           python -m venv /tmp/tflite-env
-          /tmp/tflite-env/bin/pip install 'numpy==1.26.4' 'onnx==1.17.0' 'onnxruntime==1.18.1' 'onnxsim==0.4.33' onnx-graphsurgeon simple_onnx_processing_tools sne4onnx sng4onnx 'ai_edge_litert==1.2.0' 'tensorflow-cpu==2.19.0' 'protobuf==3.20.3' 'onnx2tf==1.28.6' 'h5py==3.11.0' 'psutil==5.9.5' 'ml_dtypes==0.5.1' 'tf-keras==2.19.0' flatbuffers
+          /tmp/tflite-env/bin/pip install 'numpy==1.26.4' 'onnx==1.17.0' 'onnxruntime==1.18.1' 'onnxsim==0.4.33' onnx-graphsurgeon simple_onnx_processing_tools sne4onnx sng4onnx 'ai_edge_litert==1.2.0' 'tensorflow==2.19.0' 'protobuf==3.20.3' 'onnx2tf==1.28.6' 'h5py==3.11.0' 'psutil==5.9.5' 'ml_dtypes==0.5.1' 'tf-keras==2.19.0' flatbuffers
           /tmp/tflite-env/bin/pip freeze > encoder-report/converter-environment.txt
       - name: Convert entire original encoder to static INT8
         env:
