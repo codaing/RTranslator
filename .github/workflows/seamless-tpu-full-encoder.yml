@@ -6,6 +6,8 @@ on:
       - 'seamless-port/tpu_full_encoder.py'
       - 'seamless-port/tpu_encoder_specialize.py'
       - 'seamless-port/test_tpu_encoder_specialize.py'
+      - 'seamless-port/tpu_encoder_partitions.py'
+      - 'seamless-port/test_tpu_encoder_partitions.py'
       - '.github/workflows/seamless-tpu-full-encoder.yml'
   workflow_dispatch:
 permissions:
@@ -52,22 +54,24 @@ jobs:
         run: |
           set -o pipefail
           python -u seamless-port/tpu_encoder_specialize.py model-check/encoder.onnx encoder-report model-check/encoder.static.onnx 2>&1 | tee encoder-report/specialization.log
-      - name: Install isolated TFLite converter environment
+      - name: Install isolated direct TensorFlow lowering runtime
         run: |
           python -m venv /tmp/tflite-env
-          /tmp/tflite-env/bin/pip install 'numpy==1.26.4' 'onnx==1.17.0' 'onnxruntime==1.18.1' 'onnxsim==0.4.33' onnx-graphsurgeon simple_onnx_processing_tools sne4onnx sng4onnx 'ai_edge_litert==1.2.0' 'tensorflow==2.19.0' 'protobuf==3.20.3' 'onnx2tf==1.28.6' 'h5py==3.11.0' 'psutil==5.9.5' 'ml_dtypes==0.5.1' 'tf-keras==2.19.0' flatbuffers
+          /tmp/tflite-env/bin/pip install 'numpy==1.26.4' 'onnx==1.17.0' 'tensorflow==2.19.0'
           /tmp/tflite-env/bin/pip freeze > encoder-report/converter-environment.txt
-      - name: Convert entire original encoder to static INT8
+      - name: Test direct lowering and partitioned TFLite on small real-layout graphs
+        env:
+          TF_NUM_INTRAOP_THREADS: '4'
+          TF_NUM_INTEROP_THREADS: '1'
+        run: /tmp/tflite-env/bin/python -m unittest discover -s seamless-port -p test_tpu_encoder_partitions.py
+      - name: Convert and validate all static encoder partitions
         env:
           TF_NUM_INTRAOP_THREADS: '4'
           TF_NUM_INTEROP_THREADS: '1'
           OMP_NUM_THREADS: '4'
         run: |
           set -o pipefail
-          /tmp/tflite-env/bin/onnx2tf -i model-check/encoder.static.onnx -o converted -nuo -nuonag -kat fbank -oiqt -iqd int8 -oqd int8 -cind fbank encoder-report/calibration.npy '[0.0]' '[1.0]' -v info 2>&1 | tee encoder-report/conversion.log
-      - name: Check fixed shape, integer IO and real encoder output
-        run: |
-          /tmp/tflite-env/bin/python -u seamless-port/tpu_full_encoder.py screen converted encoder-report
+          /tmp/tflite-env/bin/python -u seamless-port/tpu_encoder_partitions.py model-check/encoder.static.onnx encoder-report 2>&1 | tee encoder-report/conversion.log
       - name: Record original model license
         if: always()
         run: |
@@ -81,15 +85,12 @@ jobs:
             encoder-report/*.json
             encoder-report/*.log
             encoder-report/*.txt
-            converted/*auto.json
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
           name: full-encoder-int8-device-candidate-EXPERIMENTAL
           path: |
-            encoder-report/*.tflite
-            encoder-report/*.bin
-            encoder-report/encoder-tflite-report.json
+            encoder-report/partition-candidate/
             encoder-report/MODEL-LICENSE.txt
           compression-level: 0
           if-no-files-found: error

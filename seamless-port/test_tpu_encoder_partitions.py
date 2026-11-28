@@ -1,0 +1,39 @@
+import unittest
+import numpy as np
+import onnx
+from onnx import helper as h,numpy_helper as nh,TensorProto as T
+import tensorflow as tf
+from tpu_encoder_partitions import lower,plan,make_module,quantize,invoke
+from pathlib import Path
+
+class TestLower(unittest.TestCase):
+    def test_norm_feature_axis(self):
+        x=np.arange(1*666*160,dtype=np.float32).reshape(1,666,160)%17
+        w=np.linspace(1,2,160,dtype=np.float32);b=w/4
+        y=lower(h.make_node("LayerNormalization",["x","w","b"],["y"],axis=-1,epsilon=1e-5),[tf.constant(x),tf.constant(w),tf.constant(b)])[0].numpy()
+        mean=x.mean(-1,keepdims=True);expected=(x-mean)/np.sqrt(((x-mean)**2).mean(-1,keepdims=True)+1e-5)*w+b
+        np.testing.assert_allclose(y,expected,rtol=1e-5,atol=1e-5)
+    def test_depthwise_conv_and_gather(self):
+        x=np.arange(12,dtype=np.float32).reshape(1,3,4);w=np.ones((3,1,2),np.float32)
+        y=lower(h.make_node("Conv",["x","w"],["y"],group=3),[tf.constant(x),w])[0].numpy()
+        np.testing.assert_array_equal(y,x[:,:,:-1]+x[:,:,1:])
+        idx=np.array([[[3,0],[1,2],[0,3]]],np.int64)
+        y=lower(h.make_node("GatherElements",["x","i"],["y"],axis=2),[tf.constant(x),idx])[0].numpy()
+        np.testing.assert_array_equal(y,np.take_along_axis(x,idx,axis=2))
+    def test_quantized_signature_and_live_cut(self):
+        w=np.eye(4,dtype=np.float32);init=nh.from_array(w,name="w")
+        nodes=[h.make_node("MatMul",["fbank","w"],["a"]),
+               h.make_node("MatMul",["a","w"],["b"]),
+               h.make_node("Add",["b","fbank"],["encoded"])]
+        g=h.make_graph(nodes,"test",[h.make_tensor_value_info("fbank",T.FLOAT,[1,4])],
+                      [h.make_tensor_value_info("encoded",T.FLOAT,[1,4])],[init])
+        spans=plan(g,limit=64)
+        self.assertGreater(len(spans),1)
+        self.assertIn("fbank",spans[0][-1])
+        x={"fbank":np.array([[0.,1.,2.,3.]],np.float32)}
+        block=make_module(nodes,["fbank"],["encoded"],{"w":init},Path("."),x)
+        blob=quantize(block,[x],["fbank"])
+        y,_,_=invoke(blob,x,["fbank"],["encoded"])
+        np.testing.assert_allclose(y["encoded"],x["fbank"]*2,atol=.05)
+
+if __name__=="__main__":unittest.main()
