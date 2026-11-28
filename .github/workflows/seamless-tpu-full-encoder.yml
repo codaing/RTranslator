@@ -1,0 +1,87 @@
+name: Full speech encoder static INT8 TFLite feasibility
+on:
+  push:
+    branches: [seamless-streaming]
+    paths:
+      - 'seamless-port/tpu_full_encoder.py'
+      - '.github/workflows/seamless-tpu-full-encoder.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tpu-full-encoder-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  convert:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install established checkpoint export runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsndfile1 ffmpeg
+          python -m pip install 'numpy<2' 'torch==2.1.1' 'torchaudio==2.1.1' --extra-index-url https://download.pytorch.org/whl/cpu
+          python -m pip install 'fairseq2==0.2.1' --extra-index-url https://fair.pkg.atmeta.com/fairseq2/whl/pt2.1.1/cpu
+          git clone https://github.com/facebookresearch/seamless_communication.git /tmp/meta-seamless
+          git -C /tmp/meta-seamless checkout 9a081e935c29c6b1e0e05bcbf3fcb623ad306524
+          python -m pip install -e /tmp/meta-seamless 'numpy<2' 'onnx==1.16.2' 'onnxruntime==1.18.1'
+      - name: Prepare real speech calibration and original encoder
+        run: |
+          set -o pipefail
+          mkdir -p encoder-report java-out
+          python seamless-port/audio_fixture.py speech-input
+          javac -d java-out seamless/src/main/java/nie/translator/seamless/StreamingFbank.java seamless-port/FbankCli.java
+          java -cp java-out FbankCli speech-input/mandarin.pcm speech-input/fbank.bin
+          python seamless-port/tpu_full_encoder.py prepare speech-input/fbank.bin encoder-report --frames 1332
+          python -u seamless-port/export_components.py encoder model-check 2>&1 | tee encoder-report/export.log
+          python -u seamless-port/tpu_full_encoder.py reference model-check/encoder.onnx encoder-report
+          cp model-check/encoder.validated.json encoder-report/
+      - name: Install isolated TFLite converter environment
+        run: |
+          python -m venv /tmp/tflite-env
+          /tmp/tflite-env/bin/pip install 'numpy==1.26.4' 'onnx==1.17.0' 'onnxruntime==1.18.1' 'onnxsim==0.4.33' onnx-graphsurgeon simple_onnx_processing_tools sne4onnx sng4onnx 'ai_edge_litert==1.2.0' 'tensorflow-cpu==2.19.0' 'protobuf==3.20.3' 'onnx2tf==1.28.6' 'h5py==3.11.0' 'psutil==5.9.5' 'ml_dtypes==0.5.1' 'tf-keras==2.19.0' flatbuffers
+          /tmp/tflite-env/bin/pip freeze > encoder-report/converter-environment.txt
+      - name: Convert entire original encoder to static INT8
+        env:
+          TF_NUM_INTRAOP_THREADS: '4'
+          TF_NUM_INTEROP_THREADS: '1'
+          OMP_NUM_THREADS: '4'
+        run: |
+          set -o pipefail
+          /tmp/tflite-env/bin/onnx2tf -i model-check/encoder.onnx -o converted -ois fbank:1,1332,80 -kat fbank -oiqt -iqd int8 -oqd int8 -cind fbank encoder-report/calibration.npy '[0.0]' '[1.0]' -v info 2>&1 | tee encoder-report/conversion.log
+      - name: Check fixed shape, integer IO and real encoder output
+        run: |
+          /tmp/tflite-env/bin/python -u seamless-port/tpu_full_encoder.py screen converted encoder-report
+      - name: Record original model license
+        if: always()
+        run: |
+          mkdir -p encoder-report
+          printf '%s\n' 'Meta SeamlessStreaming weights, CC BY-NC 4.0. Original revision 9a081e935c29c6b1e0e05bcbf3fcb623ad306524. Modified via ONNX and static INT8 TFLite conversion. Experimental, noncommercial only.' > encoder-report/MODEL-LICENSE.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: full-encoder-host-screen
+          path: |
+            encoder-report/*.json
+            encoder-report/*.log
+            encoder-report/*.txt
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: full-encoder-int8-device-candidate-EXPERIMENTAL
+          path: |
+            encoder-report/*.tflite
+            encoder-report/*.bin
+            encoder-report/encoder-tflite-report.json
+            encoder-report/MODEL-LICENSE.txt
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
