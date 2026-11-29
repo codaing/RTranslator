@@ -7,27 +7,40 @@ import android.util.JsonToken;
 import java.io.*;
 import java.util.*;
 
-/** Optional ORT node-event tracing, restricted to the incremental decoder hot path. */
+/** Optional ORT node-event tracing, limited to the currently relevant hot path. */
 final class ProviderProfile {
     private final File directory;
+    private final List<String> targets;
     private final Map<String,OrtSession> sessions=new LinkedHashMap<>();
     private String report;
-    ProviderProfile(File parent)throws IOException{
+
+    ProviderProfile(File parent,GpuTuning gpu)throws IOException{
         directory=new File(parent,"provider-profiles");
         if(!directory.isDirectory()&&!directory.mkdirs())throw new IOException("Cannot create app-private profile directory");
+        targets=targetsFor(gpu);
     }
-    // The cached-step graph is called once for prefill and once per emitted
-    // token. Profiling every model (especially the encoder and vocoder) adds
-    // noise and large traces without answering the current decoder question.
-    private static boolean target(String name){return DecoderCache.STEP.equals(name);}
+
+    static List<String> targetsFor(GpuTuning gpu){
+        if(gpu==GpuTuning.NNAPI_SYNTHESIS||gpu==GpuTuning.NNAPI_RELAXED_SYNTHESIS)
+            return Collections.unmodifiableList(Arrays.asList("units.onnx","vocoder.onnx"));
+        return Collections.singletonList(DecoderCache.STEP);
+    }
+
+    private boolean target(String name){return targets.contains(name);}
+
     void configure(OrtSession.SessionOptions options,String name)throws OrtException{
-        if(target(name))options.enableProfiling(new File(directory,"decoder-cached-step-"+UUID.randomUUID()).getAbsolutePath());
+        if(target(name)){
+            String prefix=name.replace(".onnx","").replace('.','-');
+            options.enableProfiling(new File(directory,prefix+"-"+UUID.randomUUID()).getAbsolutePath());
+        }
     }
     void register(String name,OrtSession session){if(target(name))sessions.put(name,session);}
+
     String finish(){
         if(report!=null)return report;
-        StringBuilder out=new StringBuilder("Decoder cached-step ORT node-event summary (includes initial prefill and autoregressive steps; summed kernel-event duration, not wall time or proof of hardware acceleration):");
-        if(sessions.isEmpty())return out.append("\nNo incremental decoder session was captured.").toString();
+        StringBuilder out=new StringBuilder("Targeted ORT node-event summary (summed kernel-event duration; not wall time or proof of accelerator placement):");
+        out.append("\nProfiled models: ").append(String.join(", ",targets));
+        if(sessions.isEmpty())return out.append("\nNo targeted model sessions were captured.").toString();
         for(Map.Entry<String,OrtSession> entry:sessions.entrySet()){
             out.append("\n").append(entry.getKey()).append(": ");
             File file=null;
@@ -48,6 +61,7 @@ final class ProviderProfile {
         report=out.toString();
         return report;
     }
+
     private static final class TraceSummary {
         final Map<String,long[]> providers=new TreeMap<>(),operators=new TreeMap<>(),nodes=new TreeMap<>();
     }
