@@ -172,8 +172,10 @@ def main(directory, output=None):
     target = Path(output).resolve() if output else directory / TARGET
     model = onnx.load(str(source), load_external_data=False)
     report = transform(model)
-    onnx.checker.check_model(model)
     onnx.save_model(model, str(target))
+    # Validate from the patched model's directory so external-data references
+    # resolve relative to the original shared FP16 weight sidecar.
+    onnx.checker.check_model(str(target))
     report.update({
         "source_graph_sha256": sha(source),
         "patched_graph_sha256": sha(target),
