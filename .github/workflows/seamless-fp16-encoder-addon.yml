@@ -22,10 +22,32 @@ jobs:
           github-token: ${{ github.token }}
           path: encoder-candidate
       - name: Reuse verified models and hash the flat add-on
-        run: python3 seamless-port/pack_fp16_encoder_addon.py encoder-candidate seamless-encoder-fp16-addon.zip
+        run: |
+          python3 seamless-port/pack_fp16_encoder_addon.py encoder-candidate seamless-encoder-fp16-addon.zip
+          python3 - <<'PY'
+          import hashlib, json, zipfile
+          from pathlib import Path
+          p=Path("seamless-encoder-fp16-addon.zip")
+          with zipfile.ZipFile(p) as z:
+              names=set(z.namelist())
+              expected={"manifest.json","sha256.json","MODEL-LICENSE.txt"} | {f"encoder-part-{i:02d}.tflite" for i in range(17)}
+              assert names==expected, f"unexpected add-on entries: {sorted(names ^ expected)}"
+              manifest=json.loads(z.read("manifest.json"))
+              hashes=json.loads(z.read("sha256.json"))
+              assert manifest["profile"]=="fp16-weights" and manifest["host_screen_pass"]
+              assert manifest["base_model_manifest_sha256"]=="155a98d195871cb43d7b4e025033948037c390bec8e6338617ec83c90c015107"
+              assert len(manifest["partitions"])==17 and manifest["candidate_nrms"]<=0.05
+              for name, expected_hash in hashes.items():
+                  assert hashlib.sha256(z.read(name)).hexdigest()==expected_hash, f"SHA-256 mismatch: {name}"
+          digest=hashlib.sha256(p.read_bytes()).hexdigest()
+          Path(str(p)+".sha256").write_text(f"{digest}  {p.name}\\n")
+          print("verified add-on bytes",p.stat().st_size,"sha256",digest)
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: Seamless-FP16-encoder-addon-EXPERIMENTAL
-          path: seamless-encoder-fp16-addon.zip
+          path: |
+            seamless-encoder-fp16-addon.zip
+            seamless-encoder-fp16-addon.zip.sha256
           compression-level: 0
-          retention-days: 7
+          retention-days: 14
