@@ -43,7 +43,7 @@ jobs:
           grep -E '^#define ORT_API_VERSION' /tmp/ort/headers/onnxruntime_c_api.h
           NDK="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
           mkdir -p seamless/src/main/jniLibs/arm64-v8a
-          "$NDK/aarch64-linux-android30-clang++" -std=c++17 -O2 -fPIC -shared -static-libstdc++ -Wl,--no-undefined -I/tmp/ort/headers seamless-port/ort_tpu_ffn.cpp -lneuralnetworks -llog -o seamless/src/main/jniLibs/arm64-v8a/libseamless_tpu_ffn.so
+          "$NDK/aarch64-linux-android31-clang++" -std=c++17 -O2 -fPIC -shared -static-libstdc++ -Wl,--no-undefined -I/tmp/ort/headers seamless-port/ort_tpu_ffn.cpp -lneuralnetworks -llog -o seamless/src/main/jniLibs/arm64-v8a/libseamless_tpu_ffn.so
           "$NDK/llvm-readelf" -Ws seamless/src/main/jniLibs/arm64-v8a/libseamless_tpu_ffn.so | grep RegisterCustomOps
       - uses: actions/download-artifact@v4
         with:

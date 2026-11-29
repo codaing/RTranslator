@@ -15,11 +15,18 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <array>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 using Clock=std::chrono::steady_clock;
 template<class T,void(*Free)(T*)>using Ptr=std::unique_ptr<T,decltype(Free)>;
 static std::atomic<long long> compiled{0},calls{0},rows{0},compile_us{0},execute_us{0};
 static std::atomic<long long> slots{0},min_available_kib{std::numeric_limits<long long>::max()};
+static std::string model_directory;
+static std::atomic<long long> mapped_bytes{0},reusable_layers{0};
 static constexpr long long kMinAvailableKiB=1LL*1024*1024; // warning threshold only
 static long long sampleMemory(const char* stage){
     std::ifstream f("/proc/meminfo");
@@ -54,8 +61,12 @@ static const ANeuralNetworksDevice* tpu(){
 }
 struct Kernel{
     const OrtApi& api;
+    // Destruction order: execution, compilation, model, then backing memory.
+    std::vector<Ptr<ANeuralNetworksMemory,ANeuralNetworksMemory_free>> weights;
     Ptr<ANeuralNetworksModel,ANeuralNetworksModel_free> model{nullptr,ANeuralNetworksModel_free};
     Ptr<ANeuralNetworksCompilation,ANeuralNetworksCompilation_free> comp{nullptr,ANeuralNetworksCompilation_free};
+    std::array<Ort::Float16_t,1024> input{},output{};
+    Ptr<ANeuralNetworksExecution,ANeuralNetworksExecution_free> reusable{nullptr,ANeuralNetworksExecution_free};
     std::mutex mutex;
     Kernel(const OrtApi& a,const OrtKernelInfo* info):api(a){
         auto start=Clock::now();
@@ -68,7 +79,7 @@ struct Kernel{
             ANeuralNetworksOperandType t{type,uint32_t(dims.size()),dims.empty()?nullptr:dims.data(),0,0};
             ck(ANeuralNetworksModel_addOperand(model.get(),&t),"operand");
         };
-        auto weight=[&](size_t input,int index,std::vector<int64_t> shape){
+        auto bias=[&](size_t input,int index,std::vector<int64_t> shape){
             int constant=0;const OrtValue* v=nullptr;
             Ort::ThrowOnError(api.KernelInfoGetConstantInput_tensor(info,input,&constant,&v));
             if(!constant||!v)throw std::runtime_error("FFN weight is not constant");
@@ -77,15 +88,45 @@ struct Kernel{
                 throw std::runtime_error("FFN constant shape or dtype");
             ck(ANeuralNetworksModel_setOperandValue(model.get(),index,value.GetTensorData<Ort::Float16_t>(),s.GetElementCount()*2),"weight");
         };
+        auto matrix=[&](const char* prefix,int index,size_t bytes){
+            std::string fileAttr=std::string(prefix)+"_file",offAttr=std::string(prefix)+"_offset",lenAttr=std::string(prefix)+"_length";
+            size_t n=0;
+            Ort::ThrowOnError(api.KernelInfoGetAttribute_string(info,fileAttr.c_str(),nullptr,&n));
+            if(n<2||n>256)throw std::runtime_error("invalid weight filename length");
+            std::vector<char> file(n);
+            Ort::ThrowOnError(api.KernelInfoGetAttribute_string(info,fileAttr.c_str(),file.data(),&n));
+            std::string name(file.data());
+            if(name.empty()||name=="."||name==".."||name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-")!=std::string::npos||model_directory.empty())
+                throw std::runtime_error("invalid weight path");
+            int64_t offset=0,length=0;
+            Ort::ThrowOnError(api.KernelInfoGetAttribute_int64(info,offAttr.c_str(),&offset));
+            Ort::ThrowOnError(api.KernelInfoGetAttribute_int64(info,lenAttr.c_str(),&length));
+            if(offset<0||offset%2||length!=int64_t(bytes))throw std::runtime_error("weight range mismatch");
+            int fd=open((model_directory+"/"+name).c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+            if(fd<0)throw std::runtime_error("cannot open model sidecar");
+            struct stat st{};
+            long page=sysconf(_SC_PAGESIZE);
+            if(fstat(fd,&st)!=0||!S_ISREG(st.st_mode)||page<=0||offset>st.st_size||length>st.st_size-offset){
+                close(fd);throw std::runtime_error("invalid sidecar bounds");
+            }
+            size_t base=size_t(offset)-size_t(offset)%size_t(page),delta=size_t(offset)-base;
+            ANeuralNetworksMemory* mem=nullptr;
+            int result=ANeuralNetworksMemory_createFromFd(delta+bytes,PROT_READ,fd,base,&mem);
+            close(fd);
+            ck(result,"file-backed weight memory");
+            weights.emplace_back(mem,ANeuralNetworksMemory_free);
+            ck(ANeuralNetworksModel_setOperandValueFromMemory(model.get(),index,mem,delta,bytes),"file-backed matrix");
+            mapped_bytes+=bytes;
+        };
         constexpr int half=ANEURALNETWORKS_TENSOR_FLOAT16;
         add(half,{1,1024});
-        add(half,{8192,1024});weight(1,1,{8192,1024});
-        add(half,{8192});weight(2,2,{8192});
+        add(half,{8192,1024});matrix("w1",1,8192*1024*2);
+        add(half,{8192});bias(1,2,{8192});
         add(ANEURALNETWORKS_INT32,{});int32_t relu=ANEURALNETWORKS_FUSED_RELU;
         ck(ANeuralNetworksModel_setOperandValue(model.get(),3,&relu,sizeof(relu)),"relu");
         add(half,{1,8192});
-        add(half,{1024,8192});weight(3,5,{1024,8192});
-        add(half,{1024});weight(4,6,{1024});
+        add(half,{1024,8192});matrix("w2",5,8192*1024*2);
+        add(half,{1024});bias(2,6,{1024});
         add(ANEURALNETWORKS_INT32,{});int32_t none=ANEURALNETWORKS_FUSED_NONE;
         ck(ANeuralNetworksModel_setOperandValue(model.get(),7,&none,sizeof(none)),"none");
         add(half,{1,1024});
@@ -102,6 +143,18 @@ struct Kernel{
         ck(ANeuralNetworksCompilation_setPreference(comp.get(),ANEURALNETWORKS_PREFER_SUSTAINED_SPEED),"preference");
         sampleMemory("before driver compilation");
         ck(ANeuralNetworksCompilation_finish(comp.get()),"compile");
+        // Keep bound buffers stable for every sequential inference. If the
+        // driver rejects reusable execution, retain the original named-device path.
+        ANeuralNetworksExecution* er=nullptr;
+        int reuse=ANeuralNetworksExecution_create(comp.get(),&er);
+        if(reuse==ANEURALNETWORKS_NO_ERROR){
+            reusable.reset(er);
+            reuse=ANeuralNetworksExecution_setReusable(reusable.get(),true);
+            if(!reuse)reuse=ANeuralNetworksExecution_setInput(reusable.get(),0,nullptr,input.data(),2048);
+            if(!reuse)reuse=ANeuralNetworksExecution_setOutput(reusable.get(),0,nullptr,output.data(),2048);
+            if(reuse)reusable.reset();else ++reusable_layers;
+        }
+        if(reuse)__android_log_print(ANDROID_LOG_WARN,"SeamlessTPU","Reusable execution unavailable: %d",reuse);
         auto after=sampleMemory("after driver compilation");
         ++compiled;compile_us+=elapsed(start);
         __android_log_print(ANDROID_LOG_INFO,"SeamlessTPU","layer=%lld compiled FP16 2/2, system MemAvailable before=%lld after=%lld KiB",(long long)layer,before,after);
@@ -123,6 +176,12 @@ struct Kernel{
             // FFN is independently applied to every token position.
             // Use one fixed-size compilation even during multi-token prefill.
             for(size_t row=0;row<m;++row){
+                if(reusable){
+                    std::memcpy(input.data(),xp+1024*row,2048);
+                    ck(ANeuralNetworksExecution_compute(reusable.get()),"reusable execute");
+                    std::memcpy(yp+1024*row,output.data(),2048);
+                    continue;
+                }
                 ANeuralNetworksExecution* er=nullptr;ck(ANeuralNetworksExecution_create(comp.get(),&er),"execution_create");
                 Ptr<ANeuralNetworksExecution,ANeuralNetworksExecution_free> ex(er,ANeuralNetworksExecution_free);
                 ck(ANeuralNetworksExecution_setInput(ex.get(),0,nullptr,xp+1024*row,2048),"input");
@@ -137,7 +196,7 @@ struct Kernel{
 };
 struct Op:Ort::CustomOpBase<Op,Kernel,true>{
     const char* GetName() const{return "FusedFFN";}
-    size_t GetInputTypeCount() const{return 5;}
+    size_t GetInputTypeCount() const{return 3;}
     size_t GetOutputTypeCount() const{return 1;}
     ONNXTensorElementDataType GetInputType(size_t)const{return ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16;}
     ONNXTensorElementDataType GetOutputType(size_t)const{return ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16;}
@@ -162,11 +221,18 @@ extern "C" __attribute__((visibility("default"))) OrtStatus* ORT_API_CALL Regist
 extern "C" JNIEXPORT void JNICALL Java_nie_translator_seamless_TpuFfnRuntime_resetNative(JNIEnv*,jclass){
     compiled=0;calls=0;rows=0;compile_us=0;execute_us=0;slots=0;
     min_available_kib=std::numeric_limits<long long>::max();
+    mapped_bytes=0;reusable_layers=0;model_directory.clear();
+}
+extern "C" JNIEXPORT void JNICALL Java_nie_translator_seamless_TpuFfnRuntime_setModelDirectory(JNIEnv* env,jclass,jstring path){
+    const char* chars=env->GetStringUTFChars(path,nullptr);
+    if(chars){model_directory=chars;env->ReleaseStringUTFChars(path,chars);}
 }
 extern "C" JNIEXPORT jstring JNICALL Java_nie_translator_seamless_TpuFfnRuntime_reportNative(JNIEnv* env,jclass){
     std::string s="Direct TPU FFN: compiled layers="+std::to_string(compiled.load())+
        " | graph calls="+std::to_string(calls.load())+" | token rows="+std::to_string(rows.load())+
        " | compile ms="+std::to_string(compile_us.load()/1000.0)+" | execute ms="+std::to_string(execute_us.load()/1000.0)+
+       " | file-backed matrix MiB="+std::to_string(mapped_bytes.load()/1048576.0)+
+       " | reusable execution layers="+std::to_string(reusable_layers.load())+
        " | min sampled system MemAvailable MiB="+std::to_string(min_available_kib.load()==std::numeric_limits<long long>::max()?0:min_available_kib.load()/1024)+
        " | named google-edgetpu FP16, no fallback; two-layer cap; memory telemetry advisory";
     return env->NewStringUTF(s.c_str());

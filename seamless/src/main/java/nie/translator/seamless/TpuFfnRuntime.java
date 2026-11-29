@@ -34,7 +34,7 @@ final class TpuFfnRuntime {
     }
     static void configure(Context c){context=c.getApplicationContext();}
     static boolean available(){
-        if(context==null||android.os.Build.VERSION.SDK_INT<30)return false;
+        if(context==null||android.os.Build.VERSION.SDK_INT<31)return false;
         try(InputStream ignored=context.getAssets().open(META)){
             return new File(context.getApplicationInfo().nativeLibraryDir,"libseamless_tpu_ffn.so").isFile();
         }catch(IOException e){return false;}
@@ -62,7 +62,7 @@ final class TpuFfnRuntime {
             byte[] a=new byte[4096];int n;while((n=in.read(a))!=-1)b.write(a,0,n);
             meta=new JSONObject(b.toString("UTF-8"));
         }
-        if(meta.getInt("ffns")!=2||meta.getJSONArray("layers").length()!=2||
+        if(!"file-backed-v1".equals(meta.getString("weight_mode"))||meta.getInt("ffns")!=2||meta.getJSONArray("layers").length()!=2||
            meta.getJSONArray("layers").getInt(0)!=0||meta.getJSONArray("layers").getInt(1)!=12||
            !meta.getString("model_manifest_sha256").equals(hash(new FileInputStream(new File(dir,"sha256.json"))))||
            !meta.getString("original_graph_sha256").equals(hash(new FileInputStream(new File(dir,DecoderCache.STEP)))))
@@ -73,6 +73,7 @@ final class TpuFfnRuntime {
                 byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1)out.write(b,0,n);
             }
             if(!meta.getString("patched_graph_sha256").equals(hash(new FileInputStream(tmp))))throw new IOException("TPU graph asset hash mismatch");
+            setModelDirectory(dir.getCanonicalPath());
             options.registerCustomOpLibrary(new File(context.getApplicationInfo().nativeLibraryDir,"libseamless_tpu_ffn.so").getAbsolutePath());
             return env.createSession(tmp.getAbsolutePath(),options);
         }finally{
@@ -82,5 +83,6 @@ final class TpuFfnRuntime {
     static String report(){return reportNative()+" | minimum ActivityManager available MiB="+
         (minAvailableBytes==Long.MAX_VALUE?0:minAvailableBytes>>20);}
     private static native void resetNative();
+    private static native void setModelDirectory(String path);
     private static native String reportNative();
 }
