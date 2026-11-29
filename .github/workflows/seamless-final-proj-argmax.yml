@@ -51,7 +51,7 @@ jobs:
             -o /tmp/ort-android.aar
           mkdir -p /tmp/ort
           unzip -q /tmp/ort-android.aar 'headers/*' -d /tmp/ort
-          g++ -std=c++17 -O3 -fPIC -shared -march=armv8.2-a+fp16 \
+          g++ -std=c++17 -O3 -fPIC -shared -pthread -march=armv8.2-a+fp16 \
             -I/tmp/ort/headers seamless-port/ort_final_proj_argmax.cpp \
             -o "$PWD/libseamless_final_proj_argmax.so"
           file libseamless_final_proj_argmax.so
