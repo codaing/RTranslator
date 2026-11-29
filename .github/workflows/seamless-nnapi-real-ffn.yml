@@ -1,0 +1,52 @@
+name: Native FP16 TPU real decoder FFN
+on:
+  push:
+    branches: [seamless-streaming]
+    paths:
+      - 'seamless-port/nnapi_real_ffn.cpp'
+      - 'seamless-port/pack_nnapi_real_ffn.py'
+      - 'seamless-port/run_nnapi_real_ffn.sh'
+      - '.github/workflows/seamless-nnapi-real-ffn.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: tpu-real-ffn-capture
+          run-id: '46126098483'
+          github-token: ${{ github.token }}
+          path: capture
+      - name: Prepare real FP16 fixture and validate original output
+        run: |
+          python -m pip install 'numpy==1.26.4'
+          OPENBLAS_NUM_THREADS=4 python -u seamless-port/pack_nnapi_real_ffn.py capture probe
+      - name: Install Android NDK
+        run: |
+          set +o pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          set -o pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
+      - name: Compile native direct NNAPI FFN
+        run: |
+          set -euo pipefail
+          NDK="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$NDK/aarch64-linux-android30-clang++" -std=c++17 -O2 -Wall -Wextra -static-libstdc++ seamless-port/nnapi_real_ffn.cpp -lneuralnetworks -o probe/nnapi_real_ffn
+          "$NDK/llvm-strip" probe/nnapi_real_ffn
+          cp seamless-port/run_nnapi_real_ffn.sh probe/
+          printf '%s\n' 'Run bash run_nnapi_real_ffn.sh with USB debugging enabled; send NNAPI-REAL-FFN.txt. Real layer-0 fused decoder FFN only, no APK or full model required. Named google-edgetpu only; compiled once per shape/precision.' > probe/README.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pixel9a-real-FP16-FFN-probe
+          path: probe/
+          retention-days: 7
+          compression-level: 0
