@@ -189,3 +189,25 @@ Speech completion and token parity checks passed: EOS, 44 tokens, 111040 wavefor
 - Sampled peak PSS 3553 MiB. Available RAM fell to 183 MiB after model load, below Android's 216 MiB threshold (lowMemory=true), then recovered to 316 MiB after compute. Profiling/PSS sampling added overhead; no clean speed comparison can be inferred.
 
 Decision: reject NNAPI relaxed synthesis as an acceleration path for these graphs on this device/runtime. Do not repeat this profile or promote it. Next physical feasibility test is the already-built direct named-`google-edgetpu` FP16 FFN experiment for decoder layers 0 and 12. It explicitly checks that the named TPU supports both FFN operations and has no CPU fallback inside those custom operations; it is limited to two of 24 decoder FFN layers, so treat it as a placement/latency feasibility test, not a claim of whole-decoder acceleration. If that test does not produce a meaningful end-to-end gain with exact speech parity, return to encoder acceleration rather than adding more small synthesis experiments.
+
+
+## Pixel 9a direct named-TPU decoder FFN result (user report, 2026-11-29)
+
+Same Pixel 9a / Android 17 / 13.34-second WAV / projected FP16 model manifest `155a98d195871cb43d7b4e025033948037c390bec8e6338617ec83c90c015107` and PCM SHA-256 `c97190975ee8d73932af558bbcaf7e827dcbca39cf65acbb295a06993eef26c8`. EOF-only, standard 4/4/4/4 CPU thread plan, quiet CPU off, provider profiling off.
+
+**Direct TPU placement succeeded for the two experimental decoder FFNs.** The native custom op compiled both targeted layers on the named `google-edgetpu`, with no CPU fallback inside those custom operations:
+- 2 layers compiled; 92 graph calls; 94 token rows.
+- Compilation 3455.2 ms; accumulated TPU execution 294.99 ms.
+- 64 MiB file-backed FP16 weight matrices; reusable execution enabled for both layers.
+- Minimum sampled system `MemAvailable` 245 MiB; minimum ActivityManager available memory 102 MiB.
+
+Speech/token completion passed: decoder EOS reached, 44 target tokens, and token SHA-256 `f73e7b07c17786a921f097ddbab2fd8afdb15ce8156bfdb60160544882cd4aba`, matching the preceding CPU runs. Output was 110720 samples (6.92 s), RMS 0.081580. This is not exact waveform parity with the CPU runs: they generated 111040 samples (6.94 s), RMS 0.083354, and no waveform hash or sample-wise NRMS was supplied. Do not claim PCM equivalence from matching token hashes.
+
+- Model/session load 18.17 s (excluded from processing RTF); processing 18.414 s; processing RTF 1.380; harness RTF 1.611; session close 0.92 s.
+- First generated audio 21.32 s, after all 13.34 s of source had been consumed and after EOF; this is not streaming output.
+- Sampled peak PSS 3261 MiB. ActivityManager available RAM after model load was 128 MiB (below the 216 MiB threshold; `lowMemory=true`), recovering to 290 MiB after compute. The native system `MemAvailable` minimum (245 MiB) and ActivityManager minimum (102 MiB) are distinct telemetry sources and should not be conflated.
+- Stage times: filterbank 0.109 s; encoder 5.328 s; decoder prefill 0.986 s; decoder token steps 5.613 s; synthesis comma 0.249 s; acoustic units 3.617 s; vocoder 1.624 s; source projections 0.840 s. Encoder plus decoder token steps are 10.941 s (~59.6% of the 18.366 s timed-stage sum); acoustic units plus vocoder are 5.241 s (~28.5%).
+
+Observed processing RTF comparisons: direct TPU 1.380 versus normal CPU 1.510 (8.6% lower elapsed time) and CPU low-memory 1.286 (direct TPU 7.3% higher elapsed time). These are single runs under different RAM, CPU-frequency and thermal conditions; they do not establish a causal TPU speedup or slowdown. The TPU run also differs in waveform length/RMS from the CPU reports. Do not promote it as an end-to-end speed win.
+
+Decision: the named TPU custom-op placement and reusable execution path are validated for two FFNs, but end-to-end benefit and waveform parity are not. Keep this path experimental; do not expand the two-layer cap to all 24 decoder layers under the observed memory pressure, and do not repeat the same two-layer run merely to chase a better RTF. Move the next physical experiment to the existing `FP16_ENCODER_CHAIN` candidate: 17 sequential TFLite partitions, one interpreter/delegate at a time, requesting named `google-edgetpu`, NNAPI CPU disabled, relaxed FP16 and sustained-speed preference. This path is EOF-only and requires exactly 1332 frames plus the same base manifest. Its Java report explicitly warns that TFLite CPU fallback remains possible and actual delegation/native FP16 arithmetic is not verified by the Java API; a successful run must therefore report per-partition delegate diagnostics where available, exact token/EOS completion, output sample count and waveform RMS/NRMS, full stage timings, RTF, PSS and minimum available RAM. The existing host-screened FP16 encoder add-on is a candidate, not a validated phone accelerator. If it does not produce a substantial end-to-end improvement with acceptable output parity, stop adding narrow TPU offloads and prioritize a broader encoder/runtime acceleration path.
