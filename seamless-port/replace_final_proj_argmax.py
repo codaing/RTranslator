@@ -115,10 +115,12 @@ def transform(model):
         raise ValueError("logits output is consumed internally")
 
     removable_weight_nodes = set()
-    for node in weight_chain:
-        if all(len(consumers.get(output, [])) == 1 and
-               consumers[output][0].name == node.name for output in node.output):
+    allowed_weight_uses = {matmul.name}
+    for node in reversed(weight_chain):
+        if all(all(use.name in allowed_weight_uses for use in consumers.get(output, []))
+               for output in node.output):
             removable_weight_nodes.add(node.name)
+            allowed_weight_uses.add(node.name)
 
     op_name = "FinalProjArgMaxFp16" if activation_type == T.FLOAT16 else "FinalProjArgMaxFp32"
     custom = h.make_node(
