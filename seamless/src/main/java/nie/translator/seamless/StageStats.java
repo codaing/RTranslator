@@ -12,6 +12,7 @@ final class StageStats {
         nanos[stage]+=System.nanoTime()-started;calls[stage]++;items[stage]+=count;
     }
     long calls(int stage){return calls[stage];}
+    double seconds(int stage){return nanos[stage]/1e9;}
     String report(){
         StringBuilder b=new StringBuilder("Stage timing (includes tensor conversion):\n");
         long total=0;

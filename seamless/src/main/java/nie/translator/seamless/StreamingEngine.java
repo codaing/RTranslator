@@ -30,6 +30,7 @@ final class StreamingEngine implements AutoCloseable {
     private final GpuTuning gpu;
     private final int updateFrames;
     private final ProviderProfile providerProfile;
+    private final ExecutionProfile executionProfile;
     String providerReport(){
         String report=providerProfile==null?"Provider tracing: off":providerProfile.finish();
         if(gpu==GpuTuning.DIRECT_TPU_FFN)return report+"\n"+TpuFfnRuntime.report();
@@ -64,7 +65,12 @@ final class StreamingEngine implements AutoCloseable {
         this(dir,adaptive,xnnpackFp32Stages,nnapiEncoder,quietCpu,gpu,updateFrames,null);
     }
     StreamingEngine(File dir,boolean adaptive,boolean xnnpackFp32Stages,boolean nnapiEncoder,boolean quietCpu,GpuTuning gpu,int updateFrames,ProviderProfile profile)throws Exception{
+        this(dir,adaptive,xnnpackFp32Stages,nnapiEncoder,quietCpu,gpu,updateFrames,profile,ExecutionProfile.standard(gpu));
+    }
+    StreamingEngine(File dir,boolean adaptive,boolean xnnpackFp32Stages,boolean nnapiEncoder,boolean quietCpu,GpuTuning gpu,int updateFrames,ProviderProfile profile,ExecutionProfile executionProfile)throws Exception{
         this.providerProfile=profile;
+        this.executionProfile=Objects.requireNonNull(executionProfile);
+        if(executionProfile.gpu!=gpu)throw new IllegalArgumentException("execution profile/provider mismatch");
         if(updateFrames<0)throw new IllegalArgumentException("negative update interval");
         this.updateFrames=updateFrames;
         this.adaptive=adaptive;this.quietCpu=quietCpu;this.gpu=Objects.requireNonNull(gpu);
@@ -105,7 +111,7 @@ final class StreamingEngine implements AutoCloseable {
             }else decoder=open(dir,"decoder.int8.onnx");
             units=open(dir,"units.onnx");
             tpuMemory("after acoustic unit load");
-            vocoder=new EnglishUnitVocoder(new File(dir,"vocoder.onnx").getAbsolutePath(),quietCpu,gpu,providerProfile);
+            vocoder=new EnglishUnitVocoder(new File(dir,"vocoder.onnx").getAbsolutePath(),quietCpu,gpu,providerProfile,executionProfile.vocoderThreads);
             tpuMemory("after vocoder load");
         }catch(Exception|OutOfMemoryError e){try{close();}catch(Exception ignored){}throw e;}
     }
@@ -117,7 +123,7 @@ final class StreamingEngine implements AutoCloseable {
         tpuMemory("before "+name);
         if(gpu==GpuTuning.DIRECT_TPU_FFN&&name.equals(DecoderCache.STEP)){
             tpuOptions=new OrtSession.SessionOptions();
-            tpuOptions.setIntraOpNumThreads(4);tpuOptions.setInterOpNumThreads(1);
+            tpuOptions.setIntraOpNumThreads(executionProfile.decoderThreads);tpuOptions.setInterOpNumThreads(1);
             if(quietCpu)CpuTuning.quiet(tpuOptions,false);
             if(providerProfile!=null)providerProfile.configure(tpuOptions,name);
             OrtSession session=TpuFfnRuntime.open(env,dir,tpuOptions);
@@ -125,7 +131,7 @@ final class StreamingEngine implements AutoCloseable {
             return session;
         }
         try(OrtSession.SessionOptions o=new OrtSession.SessionOptions()){
-            o.setIntraOpNumThreads(4);o.setInterOpNumThreads(1);
+            o.setIntraOpNumThreads(executionProfile.threadsFor(name));o.setInterOpNumThreads(1);
             if(name.equals("decoder.int8.onnx")||(lowMemory&&
                     (name.equals(DecoderCache.GRAPH)||name.equals(DecoderCache.STEP)||name.equals(DecoderCache.SOURCE)))){
                 // Match the validated native INT8 host session; avoid a second
@@ -146,7 +152,7 @@ final class StreamingEngine implements AutoCloseable {
                 // XNNPACK owns its thread pool; avoid contention with ORT's pool.
                 o.setIntraOpNumThreads(1);
                 if(!quietCpu)o.addConfigEntry("session.intra_op.allow_spinning","0");
-                o.addXnnpack(Collections.singletonMap("intra_op_num_threads","4"));
+                o.addXnnpack(Collections.singletonMap("intra_op_num_threads",Integer.toString(executionProfile.synthesisThreads)));
                 android.util.Log.i("SeamlessModels","XNNPACK requested for "+name);
             }
             gpu.configure(o,name);
@@ -314,7 +320,7 @@ final class StreamingEngine implements AutoCloseable {
             stagedRelease("units",units);units=null;
             tpuMemory("before vocoder load");
             long t=System.nanoTime();
-            vocoder=new EnglishUnitVocoder(new File(modelDir,"vocoder.onnx").getAbsolutePath(),quietCpu,gpu,null);
+            vocoder=new EnglishUnitVocoder(new File(modelDir,"vocoder.onnx").getAbsolutePath(),quietCpu,gpu,null,executionProfile.vocoderThreads);
             stagedLoadNanos+=System.nanoTime()-t;
             lifecycle.append("Loaded vocoder\n");
             tpuMemory("vocoder resident");

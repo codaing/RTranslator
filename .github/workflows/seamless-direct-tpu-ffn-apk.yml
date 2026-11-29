@@ -8,6 +8,12 @@ on:
       - 'seamless/src/main/java/nie/translator/seamless/TpuFfnRuntime.java'
       - 'seamless/src/main/java/nie/translator/seamless/OfflineBenchmark.java'
       - 'seamless/src/main/java/nie/translator/seamless/DeviceDiagnostics.java'
+      - 'seamless/src/main/java/nie/translator/seamless/StreamingEngine.java'
+      - 'seamless/src/main/java/nie/translator/seamless/EnglishUnitVocoder.java'
+      - 'seamless/src/main/java/nie/translator/seamless/MainActivity.java'
+      - 'seamless/src/main/java/nie/translator/seamless/StageStats.java'
+      - 'seamless/src/main/java/nie/translator/seamless/ExecutionProfile.java'
+      - 'seamless/src/main/java/nie/translator/seamless/AutoBenchmark.java'
       - '.github/workflows/seamless-direct-tpu-ffn-apk.yml'
   workflow_dispatch:
 permissions:

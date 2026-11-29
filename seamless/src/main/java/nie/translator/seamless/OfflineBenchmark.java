@@ -16,6 +16,28 @@ import android.os.SystemClock;
  * but excluding model load, PSS sampling, progress reporting and session close.
  */
 final class OfflineBenchmark {
+    static final class Result {
+        final String report,tokenFingerprint;
+        final double processingRtf,processingSeconds,encoderSeconds,prefillSeconds,tokenSeconds,unitsSeconds,vocoderSeconds,projectionSeconds;
+        final int generatedSamples;
+        final boolean finalEos;
+        float[] waveform;
+        Result(String report,double rtf,double seconds,String token,int samples,boolean eos,float[] audio,
+               double encoder,double prefill,double tokenSteps,double units,double vocoder,double projection) {
+            this.report=report;this.processingRtf=rtf;this.processingSeconds=seconds;this.tokenFingerprint=token;
+            this.generatedSamples=samples;this.finalEos=eos;this.waveform=audio;
+            this.encoderSeconds=encoder;this.prefillSeconds=prefill;this.tokenSeconds=tokenSteps;
+            this.unitsSeconds=units;this.vocoderSeconds=vocoder;this.projectionSeconds=projection;
+        }
+    }
+    private static final class FloatAccumulator {
+        private float[] values=new float[32768];private int size;
+        void add(float[] part) {
+            if(size+part.length>values.length)values=Arrays.copyOf(values,Math.max(size+part.length,values.length*2));
+            System.arraycopy(part,0,values,size,part.length);size+=part.length;
+        }
+        float[] toArray(){return Arrays.copyOf(values,size);}
+    }
     static String run(File dir, InputStream in, BooleanSupplier cancelled, LiveAudio.Status status,
                       boolean xnnpackFp32Stages, boolean nnapiEncoder, boolean quietCpu) throws Exception {
         return run(dir, in, cancelled, status, xnnpackFp32Stages, nnapiEncoder, quietCpu,
@@ -44,6 +66,14 @@ final class OfflineBenchmark {
     static String run(File dir, InputStream in, BooleanSupplier cancelled, LiveAudio.Status status,
                       boolean xnnpackFp32Stages, boolean nnapiEncoder, boolean quietCpu,
                       GpuTuning gpu, String wavName, int updateFrames, boolean traceProviders) throws Exception {
+        return runDetailed(dir,in,cancelled,status,xnnpackFp32Stages,nnapiEncoder,quietCpu,gpu,wavName,
+                updateFrames,traceProviders,ExecutionProfile.standard(gpu)).report;
+    }
+
+    static Result runDetailed(File dir, InputStream in, BooleanSupplier cancelled, LiveAudio.Status status,
+                      boolean xnnpackFp32Stages, boolean nnapiEncoder, boolean quietCpu,
+                      GpuTuning gpu, String wavName, int updateFrames, boolean traceProviders,
+                      ExecutionProfile executionProfile) throws Exception {
         short[] samples = BenchmarkWav.read(in);
         if (cancelled.getAsBoolean()) throw new CancellationException("Cancelled before model load");
 
@@ -60,19 +90,21 @@ final class OfflineBenchmark {
         long closeStartNanos;
         long closeNanos;
         final long[] generated = {0}, first = {-1}, firstSource = {-1}, peak = {Debug.getPss()};
+        final FloatAccumulator waveform=new FloatAccumulator();
         final long[] consumed = {0};
         final boolean[] eof = {false}, beforeEof = {false};
         final double[] energy = {0};
         int tokens;
         boolean finalEos;
         String decoderMode, stageReport, tokenFingerprint, providerReport;
+        double encoderSeconds=0,prefillSeconds=0,tokenSeconds=0,unitsSeconds=0,vocoderSeconds=0,projectionSeconds=0;
         ProviderProfile profile=traceProviders?new ProviderProfile(dir.getParentFile()):null;
         long pushNanos = 0, pssNanos = 0;
         long computeCpuMs=0,computeCpuStart=0;
         String conditionsAfterLoad="",conditionsAfterCompute="",conditionsAfterClose="";
 
         try (StreamingEngine engine = new StreamingEngine(
-                dir, false, xnnpackFp32Stages, nnapiEncoder, quietCpu, gpu, updateFrames, profile)) {
+                dir, false, xnnpackFp32Stages, nnapiEncoder, quietCpu, gpu, updateFrames, profile, executionProfile)) {
             loadMs = SystemClock.elapsedRealtime() - loadStart;
             peak[0] = Math.max(peak[0], Debug.getPss());
             if (cancelled.getAsBoolean()) throw new CancellationException("Cancelled after model load");
@@ -83,6 +115,7 @@ final class OfflineBenchmark {
             computeStartNanos = System.nanoTime();
             StreamingEngine.Sink sink = pcm -> {
                 generated[0] += pcm.length;
+                waveform.add(pcm);
                 for (float f : pcm) energy[0] += (double) f * f;
                 if (first[0] < 0) {
                     first[0] = SystemClock.elapsedRealtime() - computeStartMs;
@@ -124,6 +157,12 @@ final class OfflineBenchmark {
             decoderMode = engine.decoderMode();
             tokenFingerprint = engine.tokenFingerprint();
             stageReport = engine.stats.report();
+            encoderSeconds=engine.stats.seconds(StageStats.ENCODER);
+            prefillSeconds=engine.stats.seconds(StageStats.PREFILL);
+            tokenSeconds=engine.stats.seconds(StageStats.STEP);
+            unitsSeconds=engine.stats.seconds(StageStats.UNITS);
+            vocoderSeconds=engine.stats.seconds(StageStats.VOCODER);
+            projectionSeconds=engine.stats.seconds(StageStats.PROJECTION);
             computeWallNanos = System.nanoTime() - computeStartNanos;
             computeCpuMs=android.os.Process.getElapsedCpuTime()-computeCpuStart;
             conditionsAfterCompute=DeviceDiagnostics.snapshot("after compute / before session close");
@@ -139,7 +178,7 @@ final class OfflineBenchmark {
         double processingRtf = processingSeconds / duration;
         double wallRtf = wallSeconds / duration;
 
-        return String.format(Locale.US,
+        String report=String.format(Locale.US,
                 "OFFLINE WAV RTF BENCHMARK\n" +
                 "Device: %s | Android %s (SDK %d)\n" +
                 "Runtime: ONNX Runtime Android 1.30.0 | CPU intra-op 4 / inter-op 1\n" +
@@ -172,6 +211,8 @@ final class OfflineBenchmark {
                 + (traceProviders?" (diagnostic timings; profiling adds overhead)":"")
                 + "\n" + providerReport
                 + "\nRequested experimental providers: " + gpu
+                + "\nExecution thread plan: " + executionProfile
+                + "\nGenerated waveform samples: " + generated[0]
                 + "\nToken SHA-256: " + tokenFingerprint
                 + "\nPSS sampling overhead: " + String.format(Locale.US, "%.3f s", pssNanos / 1e9)
                 + "\nProcess CPU time during compute interval (includes harness sampling): " + String.format(Locale.US,"%.3f s",computeCpuMs/1000.0)
@@ -180,6 +221,8 @@ final class OfflineBenchmark {
                 + String.format(Locale.US,
                     "Engine push time: %.3f s | input items: PCM samples / feature frames / decoder tokens / characters / acoustic units.",
                     pushNanos / 1e9);
+        return new Result(report,processingRtf,processingSeconds,tokenFingerprint,(int)generated[0],finalEos,
+                waveform.toArray(),encoderSeconds,prefillSeconds,tokenSeconds,unitsSeconds,vocoderSeconds,projectionSeconds);
     }
 
     private static String sha256Pcm16(short[] samples) throws Exception {

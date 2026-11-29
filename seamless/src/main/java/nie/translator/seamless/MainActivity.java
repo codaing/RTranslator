@@ -35,6 +35,7 @@ public final class MainActivity extends Activity {
     private Button importModels;
     private Button chooseWav;
     private Button runBenchmark;
+    private Button autoBenchmark;
     private Button cancelBenchmark;
     private Button copyReport;
     private Spinner schedule;
@@ -152,6 +153,11 @@ public final class MainActivity extends Activity {
         runBenchmark.setText("Run WAV RTF benchmark");
         panel.addView(runBenchmark);
         runBenchmark.setOnClickListener(v -> runBenchmark());
+
+        autoBenchmark = new Button(this);
+        autoBenchmark.setText("Automatic speed sweep — one tap");
+        panel.addView(autoBenchmark);
+        autoBenchmark.setOnClickListener(v -> runAutoBenchmark());
 
         cancelBenchmark = new Button(this);
         cancelBenchmark.setText("Cancel benchmark");
@@ -299,6 +305,35 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void runAutoBenchmark() {
+        if (busy || selectedWav == null || !ModelPack.present(modelDir())) return;
+        final Uri wav=selectedWav;
+        final String wavName=selectedWavName==null?displayName(wav):selectedWavName;
+        busy=true;benchmarkRunning=true;cancelRequested=false;lastReport=null;
+        reportView.setText("Automatic speed sweep running. No temperature action is needed.");
+        status.setText("Preparing automatic speed sweep…");
+        refreshUi();
+        worker.execute(() -> {
+            String result;
+            try {
+                result=AutoBenchmark.run(modelDir(),
+                        () -> getContentResolver().openInputStream(wav),
+                        () -> cancelRequested || closed,this::publishStatus,wavName,
+                        TpuFfnRuntime.available());
+            } catch(Exception | OutOfMemoryError e) {
+                result="Automatic speed sweep failed or was cancelled:\\n"+e;
+            }
+            lastReport=result;
+            final String finalResult=result;
+            runOnUiThread(() -> {
+                reportView.setText(finalResult);
+                status.setText(finalResult.startsWith("Automatic speed sweep failed")?
+                        "Automatic speed sweep did not complete.":"Automatic speed sweep complete.");
+                busy=false;benchmarkRunning=false;refreshUi();
+            });
+        });
+    }
+
     private void publishStatus(String message) {
         runOnUiThread(() -> {
             if (!closed && benchmarkRunning) status.setText(message);
@@ -351,6 +386,7 @@ public final class MainActivity extends Activity {
         importModels.setEnabled(!busy);
         chooseWav.setEnabled(!busy);
         runBenchmark.setEnabled(!busy && modelReady && selectedWav != null);
+        autoBenchmark.setEnabled(!busy && modelReady && selectedWav != null);
         cancelBenchmark.setEnabled(benchmarkRunning && !cancelRequested);
         copyReport.setEnabled(!busy && lastReport != null);
     }

@@ -29,8 +29,13 @@ public final class EnglishUnitVocoder implements AutoCloseable {
         this(modelPath,quietCpu,gpu,null);
     }
     EnglishUnitVocoder(String modelPath,boolean quietCpu,GpuTuning gpu,ProviderProfile profile) throws OrtException {
+        this(modelPath,quietCpu,gpu,profile,4);
+    }
+    EnglishUnitVocoder(String modelPath,boolean quietCpu,GpuTuning gpu,ProviderProfile profile,int intraOpThreads) throws OrtException {
         environment = OrtEnvironment.getEnvironment();
         try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
+            options.setIntraOpNumThreads(intraOpThreads);
+            options.setInterOpNumThreads(1);
             if(quietCpu)CpuTuning.quiet(options,false);
             gpu.configure(options,"vocoder.onnx");
             if(profile!=null)profile.configure(options,"vocoder.onnx");
