@@ -142,6 +142,9 @@ class Sessions:
         opts=ort.SessionOptions()
         opts.intra_op_num_threads=self.args.threads
         opts.inter_op_num_threads=1
+        # Keep the active session's workers fast, but stop every inactive
+        # persistent session pool from spinning between Run() calls.
+        opts.add_session_config_entry("session.force_spinning_stop_between_runs","1")
         if self.args.quiet:
             opts.add_session_config_entry("session.intra_op.allow_spinning","0")
             opts.add_session_config_entry("session.inter_op.allow_spinning","0")
@@ -302,7 +305,7 @@ def run(args):
         "architecture":platform.machine(),"platform":platform.platform(),"ort":ort.__version__,"available_providers":ort.get_available_providers(),
         "requested_provider":args.provider,"coreml_compute_units":args.compute_units,"registered_providers":sessions.placement,
         "provider_note":"Registered EPs do not establish actual placement; trace shows ORT EP assignment, not internal Core ML ANE/GPU placement.",
-        "lifecycle":args.lifecycle,"threads":args.threads,"quiet":args.quiet,"trace":args.trace,
+        "lifecycle":args.lifecycle,"threads":args.threads,"quiet":args.quiet,"force_spinning_stop_between_runs":True,"trace":args.trace,
         "model_manifest_sha256":model_hash,"pcm_sha256":pcm_hash,"input_seconds":duration,"output_seconds":len(audio)/RATE,
         "target_tokens":len(tokens)-prefix_count,"token_sha256":h,"token_ids":tokens,"final_eos":final_eos,
         "reference_token_match":h==REFERENCE_TOKENS if pcm_hash==REFERENCE_PCM and args.schedule==0 else None,
