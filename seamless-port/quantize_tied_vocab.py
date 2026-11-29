@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import onnx
 from onnx import helper as h,numpy_helper as nh,TensorProto as T
-from prune_english_vocab import GRAPH,attr,location,external,refs
+from prune_english_vocab import GRAPH as LEGACY_GRAPH,attr,location,external,refs
 from model_pack import tensors
 from split_source_projections import deps
 
@@ -115,12 +115,14 @@ def rewrite(model,vocab,group):
         model.opset_import.append(h.make_opsetid("com.microsoft",1))
     return original
 
-def main(source,dest,group=64):
+def main(source,dest,group=64,graph=LEGACY_GRAPH):
     source,dest=Path(source),Path(dest)
+    if graph not in (LEGACY_GRAPH,"decoder.cached-step.onnx"):
+        raise ValueError("unsupported incremental decoder graph: "+graph)
     dest.mkdir(parents=True,exist_ok=False)
     meta=json.loads((source/"tokenizer.json").read_text())
     vocab=len(meta["table"])
-    model=onnx.load(str(source/GRAPH),load_external_data=False)
+    model=onnx.load(str(source/graph),load_external_data=False)
     original=rewrite(model,vocab,group)
     # Read only the one 2-D tied matrix; batch quantization avoids large
     # temporary full-vocabulary FP32 arrays.
@@ -155,16 +157,18 @@ def main(source,dest,group=64):
             ("tied8_scales",T.FLOAT,[vocab*(dim//group)],qbytes,sbytes)):
             t=T(name=name,data_type=dtype,dims=shape);external(t,filename,offset,size)
             model.graph.initializer.append(t)
-    onnx.save_model(model,str(dest/GRAPH))
+    onnx.save_model(model,str(dest/graph))
     onnx.checker.check_model(str(dest/GRAPH))
-    old=refs(source/GRAPH)
-    others=set().union(*(refs(source/n) for n in ("encoder.int8.onnx","units.onnx","vocoder.onnx")))
-    skip={GRAPH,"sha256.json","speech-smoke.json","decoder.incremental.fp16.validated.json"}|(old-others)
+    old=refs(source/graph)
+    other_graphs=("encoder.int8.onnx","decoder.source-projections.onnx","units.onnx","vocoder.onnx")
+    others=set().union(*(refs(source/n) for n in other_graphs if (source/n).is_file()))
+    skip={graph,"sha256.json","speech-smoke.json",Path(graph).stem+".validated.json"}|(old-others)
     for p in source.iterdir():
         if p.is_file() and p.name not in skip:os.link(p,dest/p.name)
     report={"vocabulary":vocab,"group_size":group,"matrix_bytes":qbytes+sbytes,
-            "original_decoder_bytes":(source/GRAPH).stat().st_size+sum((source/n).stat().st_size for n in old),
-            "candidate_decoder_bytes":(dest/GRAPH).stat().st_size+(dest/filename).stat().st_size}
+            "original_decoder_bytes":(source/graph).stat().st_size+sum((source/n).stat().st_size for n in old),
+            "candidate_decoder_bytes":(dest/graph).stat().st_size+(dest/filename).stat().st_size,
+            "graph":graph}
     (dest/"tied8-conversion.json").write_text(json.dumps(report,indent=2)+"\n")
     print(json.dumps(report),flush=True)
 
@@ -172,4 +176,5 @@ if __name__=="__main__":
     import argparse
     p=argparse.ArgumentParser();p.add_argument("source");p.add_argument("dest")
     p.add_argument("--group",type=int,choices=(16,32,64,128),default=64)
-    a=p.parse_args();main(a.source,a.dest,a.group)
+    p.add_argument("--graph",choices=(LEGACY_GRAPH,"decoder.cached-step.onnx"),default=LEGACY_GRAPH)
+    a=p.parse_args();main(a.source,a.dest,a.group,a.graph)

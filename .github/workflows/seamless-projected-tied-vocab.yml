@@ -1,0 +1,97 @@
+name: Projected decoder tied vocabulary INT8 experiment
+on:
+  push:
+    branches: [seamless-streaming]
+    paths:
+      - '.github/workflows/seamless-projected-tied-vocab.yml'
+      - 'seamless-port/quantize_tied_vocab.py'
+      - 'seamless-port/speech_smoke.py'
+      - 'seamless-port/compare_tied_vocab.py'
+      - 'seamless-port/test_tied_vocab.py'
+      - 'seamless-port/test_speech_smoke_layout.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: projected-tied-vocab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  package-and-smoke:
+    runs-on: ubuntu-24.04-arm
+    env:
+      BASELINE_RUN_ID: '46083582838'
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the exact projected FP16 model package
+        uses: actions/download-artifact@v4
+        with:
+          name: Seamless-projected-FP16-model-pack-EXPERIMENTAL
+          path: base-artifact
+          run-id: ${{ env.BASELINE_RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Extract the baseline model package
+        run: |
+          set -euo pipefail
+          INNER=$(find base-artifact -name 'seamless-projected-fp16-experimental.zip' -print -quit)
+          test -n "$INNER"
+          mkdir -p models
+          unzip -q "$INNER" -d models
+          rm -rf base-artifact
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare the established Mandarin speech fixture and Java filterbanks
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python3 seamless-port/audio_fixture.py speech-input
+          mkdir -p java-out
+          javac -d java-out seamless/src/main/java/nie/translator/seamless/StreamingFbank.java seamless-port/FbankCli.java
+          java -cp java-out FbankCli speech-input/mandarin.pcm speech-input/fbank.bin
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the Android-matching ONNX Runtime
+        run: python -m pip install 'numpy<2' 'onnxruntime==1.30.0' 'onnx==1.20.1'
+      - name: Test quantization and projected graph selection
+        run: |
+          python -m unittest discover -s seamless-port -p test_tied_vocab.py
+          python -m unittest discover -s seamless-port -p test_speech_smoke_layout.py
+      - name: Quantize only the tied vocabulary matrix in the cached-step graph
+        run: |
+          mkdir -p speech-reports
+          python -u seamless-port/quantize_tied_vocab.py models tied-models --group 16 --graph decoder.cached-step.onnx
+          cp tied-models/tied8-conversion.json speech-reports/
+      - name: Compare baseline and INT8 candidate on identical speech
+        run: python -u seamless-port/compare_tied_vocab.py models tied-models speech-input/fbank.bin speech-reports --source-projections
+      - name: Create a flat importable model ZIP after strict parity passes
+        if: success()
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile, ZIP_STORED
+          root=Path("tied-models")
+          target=root/"seamless-projected-tied8-experimental.zip"
+          with ZipFile(target,"w",compression=ZIP_STORED,allowZip64=True) as archive:
+              for path in sorted(root.iterdir()):
+                  if path.is_file() and path!=target:
+                      archive.write(path,path.name)
+          print(target, target.stat().st_size)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Seamless-projected-tied8-report
+          path: speech-reports/
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Seamless-projected-tied8-model-EXPERIMENTAL
+          path: tied-models/seamless-projected-tied8-experimental.zip
+          compression-level: 0
+          retention-days: 3

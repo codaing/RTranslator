@@ -59,6 +59,24 @@ class IncrementalDecoder:
         return token,probability,features
 
 
+def resolve_decoder(directory,source_projections=False):
+    directory=Path(directory)
+    incremental=directory/"decoder.incremental.fp16.onnx"
+    cached=directory/"decoder.cached-step.onnx"
+    projection=directory/"decoder.source-projections.onnx"
+    if cached.is_file():
+        if not source_projections:
+            raise ValueError("projected cached-step package requires --source-projections")
+        if not projection.is_file():
+            raise ValueError("projected cached-step package is missing source projections")
+        return True,cached.name,directory/"decoder.incremental.meta.json"
+    if source_projections:
+        raise ValueError("--source-projections requires decoder.cached-step.onnx")
+    if incremental.is_file():
+        return True,incremental.name,directory/"decoder.incremental.meta.json"
+    return False,"decoder.int8.onnx",None
+
+
 def run(directory,fbank,out,update_frames=64,session_profile='default',source_projections=False,threads=4,encoder_window=0,unit_duration_gate=False,prefill_tail=0,prefill_refresh=0):
     directory=Path(directory)
     meta=json.loads((directory/"tokenizer.json").read_text())
@@ -66,11 +84,8 @@ def run(directory,fbank,out,update_frames=64,session_profile='default',source_pr
     if len(features)<400:raise ValueError("need >4 seconds of speech")
     if threads<1 or threads>8:raise ValueError("threads must be 1..8")
     opts=ort.SessionOptions();opts.intra_op_num_threads=threads;opts.inter_op_num_threads=1
-    incremental_path=directory/"decoder.incremental.fp16.onnx"
-    incremental=incremental_path.is_file()
-    if source_projections and not incremental:raise ValueError("projection cache requires incremental decoder")
-    decoder_name=("decoder.cached-step.onnx" if source_projections else incremental_path.name) if incremental else "decoder.int8.onnx"
-    decoder_meta=json.loads((directory/"decoder.incremental.meta.json").read_text()) if incremental else None
+    incremental,decoder_name,meta_path=resolve_decoder(directory,source_projections)
+    decoder_meta=json.loads(meta_path.read_text()) if incremental else None
     start=time.monotonic()
     from decoder_session import configure_native,configure_fp16
     decoder_opts=ort.SessionOptions();decoder_opts.intra_op_num_threads=threads;decoder_opts.inter_op_num_threads=1
