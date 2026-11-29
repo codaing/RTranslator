@@ -62,6 +62,52 @@ jobs:
           path: mac/dist/SeamlessMacBenchmark-arm64.zip
           compression-level: 0
           retention-days: 14
+  decoder-inspect:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[decoder-inspect]')
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      MODEL_RUN: '46083582838'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - name: Install ONNX graph inspector
+        run: python -m pip install onnx==1.19.1
+      - name: Restore exact projected model cache
+        id: model-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: models
+          key: seamless-projected-fp16-${{ env.MODEL_RUN }}-${{ runner.os }}-${{ runner.arch }}
+      - if: steps.model-cache.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: Seamless-projected-FP16-model-pack-EXPERIMENTAL
+          path: model-artifact
+          run-id: ${{ env.MODEL_RUN }}
+          github-token: ${{ github.token }}
+      - name: Extract projected model
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir models
+          unzip -q model-artifact/seamless-projected-fp16-experimental.zip -d models
+          rm -rf model-artifact
+      - name: Inspect decoder Pow operators
+        run: python mac/inspect_decoder.py models/decoder.cached-step.onnx | tee decoder-pow-inspection.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Seamless-decoder-Pow-inspection
+          path: decoder-pow-inspection.txt
+          retention-days: 14
+      - name: Cache exact projected model
+        if: always() && steps.model-cache.outputs.cache-hit != 'true' && hashFiles('models/sha256.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: models
+          key: seamless-projected-fp16-${{ env.MODEL_RUN }}-${{ runner.os }}-${{ runner.arch }}
   speech-smoke:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[model-smoke]'))
     needs: build
