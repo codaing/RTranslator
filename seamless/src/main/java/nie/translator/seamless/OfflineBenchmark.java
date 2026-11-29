@@ -52,7 +52,6 @@ final class OfflineBenchmark {
         status.report("Benchmark: loading real model sessions…");
 
         String conditionsBeforeLoad=DeviceDiagnostics.snapshot("before model load");
-        long processCpuStart=android.os.Process.getElapsedCpuTime();
         long loadStart = SystemClock.elapsedRealtime();
         long loadMs;
         long computeStartMs;
@@ -69,7 +68,7 @@ final class OfflineBenchmark {
         String decoderMode, stageReport, tokenFingerprint, providerReport;
         ProviderProfile profile=traceProviders?new ProviderProfile(dir.getParentFile()):null;
         long pushNanos = 0, pssNanos = 0;
-        long computeCpuMs=0;
+        long computeCpuMs=0,computeCpuStart=0;
         String conditionsAfterLoad="",conditionsAfterCompute="",conditionsAfterClose="";
 
         try (StreamingEngine engine = new StreamingEngine(
@@ -79,6 +78,7 @@ final class OfflineBenchmark {
             if (cancelled.getAsBoolean()) throw new CancellationException("Cancelled after model load");
 
             conditionsAfterLoad=DeviceDiagnostics.snapshot("after model load / before compute");
+            computeCpuStart=android.os.Process.getElapsedCpuTime();
             computeStartMs = SystemClock.elapsedRealtime();
             computeStartNanos = System.nanoTime();
             StreamingEngine.Sink sink = pcm -> {
@@ -125,7 +125,7 @@ final class OfflineBenchmark {
             tokenFingerprint = engine.tokenFingerprint();
             stageReport = engine.stats.report();
             computeWallNanos = System.nanoTime() - computeStartNanos;
-            computeCpuMs=android.os.Process.getElapsedCpuTime()-processCpuStart;
+            computeCpuMs=android.os.Process.getElapsedCpuTime()-computeCpuStart;
             conditionsAfterCompute=DeviceDiagnostics.snapshot("after compute / before session close");
             providerReport=engine.providerReport();
             closeStartNanos = System.nanoTime();
