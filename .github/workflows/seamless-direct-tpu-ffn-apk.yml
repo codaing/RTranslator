@@ -25,6 +25,26 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Install NDK and build pinned custom operator
+        run: |
+          set +o pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          set -o pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          # Use headers shipped with the exact same Android AAR as the app,
+          # rather than depending on a source checkout or GitHub credentials.
+          curl --fail --location --retry 4 --retry-all-errors \
+            https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.30.0/onnxruntime-android-1.30.0.aar \
+            -o /tmp/ort-android.aar
+          mkdir -p /tmp/ort
+          unzip -q /tmp/ort-android.aar 'headers/*' -d /tmp/ort
+          test -s /tmp/ort/headers/onnxruntime_c_api.h
+          test -s /tmp/ort/headers/onnxruntime_cxx_api.h
+          grep -E '^#define ORT_API_VERSION' /tmp/ort/headers/onnxruntime_c_api.h
+          NDK="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mkdir -p seamless/src/main/jniLibs/arm64-v8a
+          "$NDK/aarch64-linux-android30-clang++" -std=c++17 -O2 -fPIC -shared -static-libstdc++ -Wl,--no-undefined -I/tmp/ort/headers seamless-port/ort_tpu_ffn.cpp -lneuralnetworks -llog -o seamless/src/main/jniLibs/arm64-v8a/libseamless_tpu_ffn.so
+          "$NDK/llvm-readelf" -Ws seamless/src/main/jniLibs/arm64-v8a/libseamless_tpu_ffn.so | grep RegisterCustomOps
       - uses: actions/download-artifact@v4
         with:
           name: Seamless-projected-FP16-model-pack-EXPERIMENTAL
@@ -42,18 +62,6 @@ jobs:
           rm -rf base-artifact
           python -u seamless-port/patch_decoder_tpu_ffn.py models seamless/src/main/assets
           rm -rf models
-      - name: Install NDK and build pinned custom operator
-        run: |
-          set +o pipefail
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
-          set -o pipefail
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
-          git clone --depth 1 --branch v1.30.0 --filter=blob:none --sparse https://github.com/microsoft/onnxruntime.git /tmp/ort
-          git -C /tmp/ort sparse-checkout set include/onnxruntime/core/session
-          NDK="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          mkdir -p seamless/src/main/jniLibs/arm64-v8a
-          "$NDK/aarch64-linux-android30-clang++" -std=c++17 -O2 -fPIC -shared -static-libstdc++ -Wl,--no-undefined -I/tmp/ort/include/onnxruntime/core/session seamless-port/ort_tpu_ffn.cpp -lneuralnetworks -llog -o seamless/src/main/jniLibs/arm64-v8a/libseamless_tpu_ffn.so
-          "$NDK/llvm-readelf" -Ws seamless/src/main/jniLibs/arm64-v8a/libseamless_tpu_ffn.so | grep RegisterCustomOps
       - name: Build experimental APK
         run: |
           bash ./gradlew -PseamlessOnly :seamless:testDebugUnitTest :seamless:assembleRelease --stacktrace --no-daemon --max-workers=2
