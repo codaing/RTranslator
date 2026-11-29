@@ -170,3 +170,22 @@ Do not infer hardware GPU performance from this emulator result. A phone test wo
 The ARM64 macOS benchmark build succeeded, but the speech smoke test rejected Core ML placement. ONNX Runtime reported 2,112 of 2,529 cached-decoder nodes supported during capability discovery, but Core ML session creation failed on `/text_decoder/layers.23/p_choose_layer/Pow`: Core ML's iOS 18 Pow lowering expected a scalar FP16 output but received tensor<fp16,[1]>. The harness correctly fell back to CPU. Final provider registration for all five models was CPU-only; cached decoder Core ML node events were zero and `placement_valid=false`. The overall run failed the placement gate, so it provides no Core ML speedup evidence. Do not count the fallback run as an accelerator result.
 
 Potential follow-up only if pursuing Apple hardware: isolate and correct the Pow scalar-shape lowering in a copy of the cached-step graph, then rerun the same exact-token and provider-placement gate. This is unrelated to Pixel 9a Android acceleration and must not delay the Android work.
+
+
+## Pixel 9a NNAPI relaxed synthesis result (user report, 2026-11-29)
+
+Same Pixel 9a / Android 17 / 13.34-second WAV / projected FP16 manifest `155a98d195871cb43d7b4e025033948037c390bec8e6338617ec83c90c015107` and PCM SHA-256 `c97190975ee8d73932af558bbcaf7e827dcbca39cf65acbb295a06993eef26c8`. EOF-only, 4/4/4/4 threads, quiet CPU off.
+
+The requested `NNAPI_RELAXED_SYNTHESIS` profile did **not** place any profiled operators on NNAPI:
+- `units.onnx`: 690 CPUExecutionProvider events / 2.118 s summed kernel time; zero NNAPI events.
+- `vocoder.onnx`: 312 CPUExecutionProvider events / 1.034 s summed kernel time; zero NNAPI events.
+- Therefore both targeted synthesis sessions executed their profiled operators on CPU. The request label is not evidence of accelerator execution.
+
+Speech completion and token parity checks passed: EOS, 44 tokens, 111040 waveform samples (6.94 s), token SHA-256 `f73e7b07c17786a921f097ddbab2fd8afdb15ce8156bfdb60160544882cd4aba`, RMS 0.083354. This matches the previously supplied CPU runs' token hash and RMS; no waveform hash or sample-wise NRMS was supplied, so exact PCM parity is not asserted.
+
+- Model/session load 14.97 s; processing 20.729 s; processing RTF 1.554; close 0.81 s. The run had targeted profiling enabled, so its RTF is diagnostic and must not be directly compared with unprofiled CPU timing as a provider speed result.
+- First generated audio 23.77 s, after all 13.34 s of source had been consumed and after EOF; this is not streaming output.
+- Stage times: encoder 7.083 s; decoder prefill 1.091 s; decoder token steps 8.301 s; source projections 0.759 s; units 2.200 s; vocoder 1.055 s; filterbank 0.111 s; synthesis comma 0.119 s. Encoder plus autoregressive decoder token steps account for 15.384 s (~74% of the 20.720 s timed-stage sum); units plus vocoder account for 3.255 s (~16%). The next optimization target should move away from this unsuccessful automatic NNAPI synthesis placement and toward encoder/decoder work.
+- Sampled peak PSS 3553 MiB. Available RAM fell to 183 MiB after model load, below Android's 216 MiB threshold (lowMemory=true), then recovered to 316 MiB after compute. Profiling/PSS sampling added overhead; no clean speed comparison can be inferred.
+
+Decision: reject NNAPI relaxed synthesis as an acceleration path for these graphs on this device/runtime. Do not repeat this profile or promote it. Next physical feasibility test is the already-built direct named-`google-edgetpu` FP16 FFN experiment for decoder layers 0 and 12. It explicitly checks that the named TPU supports both FFN operations and has no CPU fallback inside those custom operations; it is limited to two of 24 decoder FFN layers, so treat it as a placement/latency feasibility test, not a claim of whole-decoder acceleration. If that test does not produce a meaningful end-to-end gain with exact speech parity, return to encoder acceleration rather than adding more small synthesis experiments.
