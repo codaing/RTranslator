@@ -1,0 +1,141 @@
+// ORT custom op dispatches the complete position-wise FFN to named NNAPI TPU.
+// Compile each layer once at session creation; fixed M1 reused for all token rows.
+#define ORT_API_MANUAL_INIT
+#include "onnxruntime_cxx_api.h"
+#include <android/NeuralNetworks.h>
+#include <android/log.h>
+#include <jni.h>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using Clock=std::chrono::steady_clock;
+template<class T,void(*Free)(T*)>using Ptr=std::unique_ptr<T,decltype(Free)>;
+static std::atomic<long long> compiled{0},calls{0},rows{0},compile_us{0},execute_us{0};
+static void ck(int r,const char* stage){if(r)throw std::runtime_error(std::string(stage)+" NNAPI="+std::to_string(r));}
+static long long elapsed(Clock::time_point t){return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-t).count();}
+static const ANeuralNetworksDevice* tpu(){
+    uint32_t n=0;ck(ANeuralNetworks_getDeviceCount(&n),"device_count");
+    for(uint32_t i=0;i<n;++i){
+        ANeuralNetworksDevice* d=nullptr;const char* name=nullptr;
+        ck(ANeuralNetworks_getDevice(i,&d),"device");ck(ANeuralNetworksDevice_getName(d,&name),"name");
+        if(!std::strcmp(name,"google-edgetpu"))return d;
+    }
+    throw std::runtime_error("named google-edgetpu unavailable");
+}
+struct Kernel{
+    const OrtApi& api;
+    Ptr<ANeuralNetworksModel,ANeuralNetworksModel_free> model{nullptr,ANeuralNetworksModel_free};
+    Ptr<ANeuralNetworksCompilation,ANeuralNetworksCompilation_free> comp{nullptr,ANeuralNetworksCompilation_free};
+    std::mutex mutex;
+    Kernel(const OrtApi& a,const OrtKernelInfo* info):api(a){
+        auto start=Clock::now();
+        int64_t layer=-1;Ort::ThrowOnError(api.KernelInfoGetAttribute_int64(info,"layer",&layer));
+        ANeuralNetworksModel* mr=nullptr;ck(ANeuralNetworksModel_create(&mr),"model_create");model.reset(mr);
+        auto add=[&](int type,std::vector<uint32_t> dims){
+            ANeuralNetworksOperandType t{type,uint32_t(dims.size()),dims.empty()?nullptr:dims.data(),0,0};
+            ck(ANeuralNetworksModel_addOperand(model.get(),&t),"operand");
+        };
+        auto weight=[&](size_t input,int index,std::vector<int64_t> shape){
+            int constant=0;const OrtValue* v=nullptr;
+            Ort::ThrowOnError(api.KernelInfoGetConstantInput_tensor(info,input,&constant,&v));
+            if(!constant||!v)throw std::runtime_error("FFN weight is not constant");
+            Ort::ConstValue value(v);auto s=value.GetTensorTypeAndShapeInfo();
+            if(s.GetShape()!=shape||s.GetElementType()!=ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16)
+                throw std::runtime_error("FFN constant shape or dtype");
+            ck(ANeuralNetworksModel_setOperandValue(model.get(),index,value.GetTensorData<Ort::Float16_t>(),s.GetElementCount()*2),"weight");
+        };
+        constexpr int half=ANEURALNETWORKS_TENSOR_FLOAT16;
+        add(half,{1,1024});
+        add(half,{8192,1024});weight(1,1,{8192,1024});
+        add(half,{8192});weight(2,2,{8192});
+        add(ANEURALNETWORKS_INT32,{});int32_t relu=ANEURALNETWORKS_FUSED_RELU;
+        ck(ANeuralNetworksModel_setOperandValue(model.get(),3,&relu,sizeof(relu)),"relu");
+        add(half,{1,8192});
+        add(half,{1024,8192});weight(3,5,{1024,8192});
+        add(half,{1024});weight(4,6,{1024});
+        add(ANEURALNETWORKS_INT32,{});int32_t none=ANEURALNETWORKS_FUSED_NONE;
+        ck(ANeuralNetworksModel_setOperandValue(model.get(),7,&none,sizeof(none)),"none");
+        add(half,{1,1024});
+        uint32_t in1[]={0,1,2,3},out1=4,in2[]={4,5,6,7},out2=8,input=0;
+        ck(ANeuralNetworksModel_addOperation(model.get(),ANEURALNETWORKS_FULLY_CONNECTED,4,in1,1,&out1),"expansion");
+        ck(ANeuralNetworksModel_addOperation(model.get(),ANEURALNETWORKS_FULLY_CONNECTED,4,in2,1,&out2),"contraction");
+        ck(ANeuralNetworksModel_identifyInputsAndOutputs(model.get(),1,&input,1,&out2),"io");
+        ck(ANeuralNetworksModel_finish(model.get()),"model_finish");
+        const ANeuralNetworksDevice* devices[]={tpu()};bool support[2]={};
+        ck(ANeuralNetworksModel_getSupportedOperationsForDevices(model.get(),devices,1,support),"supported");
+        if(!support[0]||!support[1])throw std::runtime_error("FFN not fully supported by named TPU");
+        ANeuralNetworksCompilation* cr=nullptr;ck(ANeuralNetworksCompilation_createForDevices(model.get(),devices,1,&cr),"create_compilation");
+        comp.reset(cr);
+        ck(ANeuralNetworksCompilation_setPreference(comp.get(),ANEURALNETWORKS_PREFER_SUSTAINED_SPEED),"preference");
+        ck(ANeuralNetworksCompilation_finish(comp.get()),"compile");
+        ++compiled;compile_us+=elapsed(start);
+        __android_log_print(ANDROID_LOG_INFO,"SeamlessTPU","layer=%lld compiled FP16 2/2 on google-edgetpu",(long long)layer);
+    }
+    OrtStatusPtr ComputeV2(OrtKernelContext* raw) noexcept{
+        try{
+            std::lock_guard<std::mutex> lock(mutex);
+            Ort::KernelContext ctx(raw);
+            auto x=ctx.GetInput(0);
+            auto s=x.GetTensorTypeAndShapeInfo();auto shape=s.GetShape();
+            if(shape.empty()||shape.back()!=1024||s.GetElementCount()%1024)
+                throw std::runtime_error("invalid FFN activation shape");
+            size_t m=s.GetElementCount()/1024;
+            auto y=ctx.GetOutput(0,shape);
+            auto* xp=x.GetTensorData<Ort::Float16_t>();
+            auto* yp=y.GetTensorMutableData<Ort::Float16_t>();
+            auto start=Clock::now();
+            // FFN is independently applied to every token position.
+            // Use one fixed-size compilation even during multi-token prefill.
+            for(size_t row=0;row<m;++row){
+                ANeuralNetworksExecution* er=nullptr;ck(ANeuralNetworksExecution_create(comp.get(),&er),"execution_create");
+                Ptr<ANeuralNetworksExecution,ANeuralNetworksExecution_free> ex(er,ANeuralNetworksExecution_free);
+                ck(ANeuralNetworksExecution_setInput(ex.get(),0,nullptr,xp+1024*row,2048),"input");
+                ck(ANeuralNetworksExecution_setOutput(ex.get(),0,nullptr,yp+1024*row,2048),"output");
+                ck(ANeuralNetworksExecution_compute(ex.get()),"execute");
+            }
+            ++calls;rows+=m;execute_us+=elapsed(start);
+            return nullptr;
+        }catch(const std::exception& e){return api.CreateStatus(ORT_FAIL,e.what());}
+        catch(...){return api.CreateStatus(ORT_FAIL,"unknown direct TPU FFN failure");}
+    }
+};
+struct Op:Ort::CustomOpBase<Op,Kernel,true>{
+    const char* GetName() const{return "FusedFFN";}
+    size_t GetInputTypeCount() const{return 5;}
+    size_t GetOutputTypeCount() const{return 1;}
+    ONNXTensorElementDataType GetInputType(size_t)const{return ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16;}
+    ONNXTensorElementDataType GetOutputType(size_t)const{return ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16;}
+    OrtStatusPtr CreateKernelV2(const OrtApi& api,const OrtKernelInfo* info,void** kernel)const noexcept{
+        try{*kernel=new Kernel(api,info);return nullptr;}
+        catch(const std::exception& e){return api.CreateStatus(ORT_FAIL,e.what());}
+        catch(...){return api.CreateStatus(ORT_FAIL,"unknown TPU compilation error");}
+    }
+};
+extern "C" __attribute__((visibility("default"))) OrtStatus* ORT_API_CALL RegisterCustomOps(OrtSessionOptions* options,const OrtApiBase* base){
+    const OrtApi* api=base->GetApi(ORT_API_VERSION);
+    if(!api)return nullptr; // same pinned header/runtime; build gates this contract
+    Ort::InitApi(api);
+    try{
+        static Op op;
+        static Ort::CustomOpDomain domain("seamless.tpu");
+        static bool added=(domain.Add(&op),true);(void)added;
+        Ort::UnownedSessionOptions(options).Add(domain);
+        return nullptr;
+    }catch(const std::exception& e){return api->CreateStatus(ORT_FAIL,e.what());}
+}
+extern "C" JNIEXPORT void JNICALL Java_nie_translator_seamless_TpuFfnRuntime_resetNative(JNIEnv*,jclass){
+    compiled=0;calls=0;rows=0;compile_us=0;execute_us=0;
+}
+extern "C" JNIEXPORT jstring JNICALL Java_nie_translator_seamless_TpuFfnRuntime_reportNative(JNIEnv* env,jclass){
+    std::string s="Direct TPU FFN: compiled layers="+std::to_string(compiled.load())+
+       " | graph calls="+std::to_string(calls.load())+" | token rows="+std::to_string(rows.load())+
+       " | compile ms="+std::to_string(compile_us.load()/1000.0)+" | execute ms="+std::to_string(execute_us.load()/1000.0)+
+       " | named google-edgetpu FP16, no fallback";
+    return env->NewStringUTF(s.c_str());
+}

@@ -41,7 +41,7 @@ public final class MainActivity extends Activity {
     private CheckBox quietCpu;
     private Spinner hardware;
     private CheckBox traceProviders;
-    private static final GpuTuning[] HARDWARE={GpuTuning.CPU,GpuTuning.NNAPI_ALL,GpuTuning.NNAPI_ENCODER,GpuTuning.NNAPI_DECODER,GpuTuning.NNAPI_SYNTHESIS,
+    private GpuTuning[] HARDWARE={GpuTuning.CPU,GpuTuning.NNAPI_ALL,GpuTuning.NNAPI_ENCODER,GpuTuning.NNAPI_DECODER,GpuTuning.NNAPI_SYNTHESIS,
             GpuTuning.NNAPI_RELAXED_DECODER,GpuTuning.NNAPI_RELAXED_ENCODER,
             GpuTuning.NNAPI_RELAXED_SYNTHESIS,GpuTuning.NNAPI_RELAXED_ALL};
 
@@ -60,6 +60,11 @@ public final class MainActivity extends Activity {
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
+        TpuFfnRuntime.configure(getApplicationContext());
+        if(TpuFfnRuntime.available()){
+            HARDWARE=java.util.Arrays.copyOf(HARDWARE,HARDWARE.length+1);
+            HARDWARE[HARDWARE.length-1]=GpuTuning.DIRECT_TPU_FFN;
+        }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         if (state != null) {

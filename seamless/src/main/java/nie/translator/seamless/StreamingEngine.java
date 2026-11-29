@@ -26,7 +26,11 @@ final class StreamingEngine implements AutoCloseable {
     private final GpuTuning gpu;
     private final int updateFrames;
     private final ProviderProfile providerProfile;
-    String providerReport(){return providerProfile==null?"Provider tracing: off":providerProfile.finish();}
+    String providerReport(){
+        String report=providerProfile==null?"Provider tracing: off":providerProfile.finish();
+        return gpu==GpuTuning.DIRECT_TPU_FFN?report+"\n"+TpuFfnRuntime.report():report;
+    }
+    private OrtSession.SessionOptions tpuOptions;
     private boolean finalEos;
     boolean finalEos(){return finalEos;}
     final StageStats stats=new StageStats();
@@ -58,6 +62,10 @@ final class StreamingEngine implements AutoCloseable {
         if(gpu!=GpuTuning.CPU&&(xnnpackFp32Stages||nnapiEncoder))
             throw new IllegalArgumentException("Disable XNNPACK and NNAPI for WebGPU comparisons");
         gpu.requireAvailable();
+        if(gpu==GpuTuning.DIRECT_TPU_FFN){
+            if(!ModelPack.projected(dir))throw new IllegalArgumentException("Direct TPU requires the validated projected model pack");
+            TpuFfnRuntime.reset();
+        }
         android.util.Log.i("SeamlessModels","benchmark GPU profile="+gpu);
         this.xnnpackFp32Stages=xnnpackFp32Stages;
         this.nnapiEncoder=nnapiEncoder;
@@ -77,7 +85,16 @@ final class StreamingEngine implements AutoCloseable {
             vocoder=new EnglishUnitVocoder(new File(dir,"vocoder.onnx").getAbsolutePath(),quietCpu,gpu,providerProfile);
         }catch(Exception|OutOfMemoryError e){try{close();}catch(Exception ignored){}throw e;}
     }
-    private OrtSession open(File dir,String name)throws OrtException{
+    private OrtSession open(File dir,String name)throws Exception{
+        if(gpu==GpuTuning.DIRECT_TPU_FFN&&name.equals(DecoderCache.STEP)){
+            tpuOptions=new OrtSession.SessionOptions();
+            tpuOptions.setIntraOpNumThreads(4);tpuOptions.setInterOpNumThreads(1);
+            if(quietCpu)CpuTuning.quiet(tpuOptions,false);
+            if(providerProfile!=null)providerProfile.configure(tpuOptions,name);
+            OrtSession session=TpuFfnRuntime.open(env,dir,tpuOptions);
+            if(providerProfile!=null)providerProfile.register(name,session);
+            return session;
+        }
         try(OrtSession.SessionOptions o=new OrtSession.SessionOptions()){
             o.setIntraOpNumThreads(4);o.setInterOpNumThreads(1);
             if(name.equals("decoder.int8.onnx")){
@@ -227,7 +244,7 @@ final class StreamingEngine implements AutoCloseable {
     @Override public void close()throws Exception{
         Exception first=null;
         if(providerProfile!=null)providerProfile.finish();
-        for(AutoCloseable c:new AutoCloseable[]{vocoder,units,decoder,projection,encoder})if(c!=null)try{c.close();}catch(Exception e){if(first==null)first=e;}
+        for(AutoCloseable c:new AutoCloseable[]{vocoder,units,decoder,tpuOptions,projection,encoder})if(c!=null)try{c.close();}catch(Exception e){if(first==null)first=e;}
         if(first!=null)throw first;
     }
 }
