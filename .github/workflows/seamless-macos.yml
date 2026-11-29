@@ -152,16 +152,16 @@ jobs:
         run: |
           test -f models/sha256.json
           df -h .
-      - name: Fold the exact FP16 p_choose scalar constants for Core ML compatibility
-        run: |
-          python mac/patch_decoder_pow.py models/decoder.cached-step.onnx
-          python mac/patch_decoder_pow.py --self-test
       - name: Cache verified original model before experimental patching
         if: steps.model-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: models
           key: seamless-projected-fp16-${{ env.MODEL_RUN }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Fold the exact FP16 p_choose scalar constants for Core ML compatibility
+        run: |
+          python mac/patch_decoder_pow.py models/decoder.cached-step.onnx
+          python mac/patch_decoder_pow.py --self-test
       - name: Install audio fixture decoder
         run: brew install ffmpeg
       - name: Prepare pinned public Mandarin WAV (not the user's 1.wav)

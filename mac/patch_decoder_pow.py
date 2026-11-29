@@ -76,7 +76,6 @@ def fold_graph(model, expected_nodes=EXPECTED_NODES):
             updated.append(node)
     del graph.node[:]
     graph.node.extend(updated)
-    onnx.checker.check_model(model,full_check=False)
     return len(targets)
 
 def self_test():
@@ -87,6 +86,7 @@ def self_test():
     graph=helper.make_graph([base,exponent,power],"pow-fold-self-test",[],[output])
     model=helper.make_model(graph,opset_imports=[helper.make_opsetid("",17)])
     count=fold_graph(model,expected_nodes=1)
+    onnx.checker.check_model(model,full_check=False)
     nodes=[n for n in model.graph.node if n.output and n.output[0]=="result"]
     assert count==1 and len(nodes)==1 and nodes[0].op_type=="Constant"
     value=numpy_helper.to_array(next(a.t for a in nodes[0].attribute if a.name=="value"))
@@ -129,6 +129,8 @@ def main():
     os.close(fd)
     try:
         onnx.save_model(model,tmp,save_as_external_data=False)
+        # Check by path so ONNX resolves external tensor files relative to the model directory.
+        onnx.checker.check_model(tmp,full_check=False)
         patched=digest(tmp)
         os.replace(tmp,model_path)
     finally:
