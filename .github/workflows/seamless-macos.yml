@@ -116,7 +116,7 @@ jobs:
       - name: Run complete translation from packaged executable
         run: |
           set -o pipefail
-          app/SeamlessMacBenchmark.app/Contents/Resources/engine/seamless-benchmark --model models --wav fixture/mandarin.wav --output reports --schedule 0 --provider "$BENCH_PROVIDER" --lifecycle "$BENCH_LIFECYCLE" --threads 3 | tee reports/console.txt
+          app/SeamlessMacBenchmark.app/Contents/Resources/engine/seamless-benchmark --model models --wav fixture/mandarin.wav --output reports --schedule 0 --provider "$BENCH_PROVIDER" --lifecycle "$BENCH_LIFECYCLE" --threads 3 --quiet | tee reports/console.txt
       - name: Verify report and actual generated audio
         run: |
           python3 - <<'PY'

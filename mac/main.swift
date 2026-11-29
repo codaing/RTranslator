@@ -26,6 +26,9 @@ final class BenchmarkApp: NSObject, NSApplicationDelegate {
         let s=NSStackView(views:views);s.orientation = .horizontal;s.alignment = .centerY;s.spacing=10;return s
     }
     func applicationDidFinishLaunching(_ n:Notification) {
+        // Persistent ORT sessions each own a thread pool. Keep inactive pools
+        // asleep by default instead of letting them spin against the active model.
+        quiet.state = .on
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:900,height:700),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         window.title="SeamlessStreaming — Mac WAV Benchmark"
         let panel=NSStackView();panel.orientation = .vertical;panel.alignment = .leading;panel.spacing=10
