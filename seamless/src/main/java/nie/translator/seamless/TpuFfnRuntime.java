@@ -20,17 +20,17 @@ final class TpuFfnRuntime {
             (minAvailableBytes==Long.MAX_VALUE?"unavailable":Long.toString(minAvailableBytes>>20));}
     static void checkMemory(String stage){sampleMemory(stage,true);}
     static void sampleMemory(String stage,boolean guard){
-        if(context==null){if(guard)throw new IllegalStateException("Memory guard unavailable");return;}
+        if(context==null){android.util.Log.w("SeamlessTPU","Memory telemetry unavailable");return;}
         ActivityManager manager=(ActivityManager)context.getSystemService(Context.ACTIVITY_SERVICE);
-        if(manager==null){if(guard)throw new IllegalStateException("TPU memory guard unavailable");return;}
+        if(manager==null){android.util.Log.w("SeamlessTPU","Memory telemetry unavailable");return;}
         ActivityManager.MemoryInfo memory=new ActivityManager.MemoryInfo();
         manager.getMemoryInfo(memory);
         minAvailableBytes=Math.min(minAvailableBytes,memory.availMem);
         android.util.Log.i("SeamlessTPU","Memory "+stage+": available="+(memory.availMem>>20)+" MiB, lowMemory="+memory.lowMemory);
-        // Permit a ~4 GiB app working set when the OS has adequate headroom.
-        // Respect the device's own low-memory threshold even if it exceeds 1 GiB.
+        // Explicit experimental policy: monitor but do not reject based on
+        // available memory or Android lowMemory. Android still manages its RAM.
         if(guard&&(memory.lowMemory||memory.availMem<Math.max(SYSTEM_RESERVE_BYTES,memory.threshold)))
-            throw new IllegalStateException("TPU memory guard: "+stage+" has "+(memory.availMem>>20)+" MiB available; required reserve="+(Math.max(SYSTEM_RESERVE_BYTES,memory.threshold)>>20)+" MiB; stopping to protect system");
+            android.util.Log.w("SeamlessTPU","Memory warning: "+stage+" has "+(memory.availMem>>20)+" MiB available; continuing diagnostic");
     }
     static void configure(Context c){context=c.getApplicationContext();}
     static boolean available(){

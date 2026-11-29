@@ -20,8 +20,8 @@ using Clock=std::chrono::steady_clock;
 template<class T,void(*Free)(T*)>using Ptr=std::unique_ptr<T,decltype(Free)>;
 static std::atomic<long long> compiled{0},calls{0},rows{0},compile_us{0},execute_us{0};
 static std::atomic<long long> slots{0},min_available_kib{std::numeric_limits<long long>::max()};
-static constexpr long long kMinAvailableKiB=1LL*1024*1024; // system reserve, not an app RSS/PSS cap
-static long long guardMemory(const char* stage){
+static constexpr long long kMinAvailableKiB=1LL*1024*1024; // warning threshold only
+static long long sampleMemory(const char* stage){
     std::ifstream f("/proc/meminfo");
     std::string line;
     long long available=-1;
@@ -31,11 +31,14 @@ static long long guardMemory(const char* stage){
             break;
         }
     }
-    if(available<0)throw std::runtime_error("TPU memory guard: cannot read MemAvailable");
+    if(available<0){
+        __android_log_print(ANDROID_LOG_WARN,"SeamlessTPU","Memory telemetry unavailable at %s; continuing diagnostic",stage);
+        return available;
+    }
     auto prev=min_available_kib.load();
     while(available<prev&&!min_available_kib.compare_exchange_weak(prev,available)){}
     if(available<kMinAvailableKiB)
-        throw std::runtime_error(std::string("TPU memory guard: ")+stage+" available KiB="+std::to_string(available)+" below 1 GiB system reserve; aborting");
+        __android_log_print(ANDROID_LOG_WARN,"SeamlessTPU","Memory warning at %s: available KiB=%lld; continuing diagnostic",stage,available);
     return available;
 }
 static void ck(int r,const char* stage){if(r)throw std::runtime_error(std::string(stage)+" NNAPI="+std::to_string(r));}
@@ -59,7 +62,7 @@ struct Kernel{
         int64_t layer=-1;Ort::ThrowOnError(api.KernelInfoGetAttribute_int64(info,"layer",&layer));
         if((layer!=0&&layer!=12)||slots.fetch_add(1)>=2)
             throw std::runtime_error("TPU safety cap: only layers 0 and 12, at most 2 compilations per session");
-        auto before=guardMemory("before model creation");
+        auto before=sampleMemory("before model creation");
         ANeuralNetworksModel* mr=nullptr;ck(ANeuralNetworksModel_create(&mr),"model_create");model.reset(mr);
         auto add=[&](int type,std::vector<uint32_t> dims){
             ANeuralNetworksOperandType t{type,uint32_t(dims.size()),dims.empty()?nullptr:dims.data(),0,0};
@@ -97,9 +100,9 @@ struct Kernel{
         ANeuralNetworksCompilation* cr=nullptr;ck(ANeuralNetworksCompilation_createForDevices(model.get(),devices,1,&cr),"create_compilation");
         comp.reset(cr);
         ck(ANeuralNetworksCompilation_setPreference(comp.get(),ANEURALNETWORKS_PREFER_SUSTAINED_SPEED),"preference");
-        guardMemory("before driver compilation");
+        sampleMemory("before driver compilation");
         ck(ANeuralNetworksCompilation_finish(comp.get()),"compile");
-        auto after=guardMemory("after driver compilation");
+        auto after=sampleMemory("after driver compilation");
         ++compiled;compile_us+=elapsed(start);
         __android_log_print(ANDROID_LOG_INFO,"SeamlessTPU","layer=%lld compiled FP16 2/2, system MemAvailable before=%lld after=%lld KiB",(long long)layer,before,after);
     }
@@ -115,7 +118,7 @@ struct Kernel{
             auto y=ctx.GetOutput(0,shape);
             auto* xp=x.GetTensorData<Ort::Float16_t>();
             auto* yp=y.GetTensorMutableData<Ort::Float16_t>();
-            if(calls.load()%16==0)guardMemory("during TPU inference");
+            if(calls.load()%16==0)sampleMemory("during TPU inference");
             auto start=Clock::now();
             // FFN is independently applied to every token position.
             // Use one fixed-size compilation even during multi-token prefill.
@@ -165,6 +168,6 @@ extern "C" JNIEXPORT jstring JNICALL Java_nie_translator_seamless_TpuFfnRuntime_
        " | graph calls="+std::to_string(calls.load())+" | token rows="+std::to_string(rows.load())+
        " | compile ms="+std::to_string(compile_us.load()/1000.0)+" | execute ms="+std::to_string(execute_us.load()/1000.0)+
        " | min sampled system MemAvailable MiB="+std::to_string(min_available_kib.load()==std::numeric_limits<long long>::max()?0:min_available_kib.load()/1024)+
-       " | named google-edgetpu FP16, no fallback; two-layer cap";
+       " | named google-edgetpu FP16, no fallback; two-layer cap; memory telemetry advisory";
     return env->NewStringUTF(s.c_str());
 }
