@@ -1,5 +1,7 @@
 // Fused FP16 vocabulary projection + argmax. Original weights are read-only.
+#define ORT_API_MANUAL_INIT
 #include "onnxruntime_cxx_api.h"
+#undef ORT_API_MANUAL_INIT
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -129,7 +131,7 @@ struct Kernel {
                     float score;
                     if constexpr (HalfActivation) score=dot_row(weights+row*dim,xh,dim);
                     else score=dot_row(weights+row*dim,xf,dim);
-                    if(round_fp16)score=Ort::Float16_t::FromFloat(score).ToFloat();
+                    if(round_fp16)score=Ort::Float16_t(score).ToFloat();
                     if(!std::isfinite(score)){local.finite=false;break;}
                     if(score>local.score){local.score=score;local.index=row;}
                 }
@@ -172,6 +174,11 @@ struct Op : Ort::CustomOpBase<Op<HalfActivation>,Kernel<HalfActivation>,true> {
     }
     size_t GetOutputTypeCount() const { return 1; }
     ONNXTensorElementDataType GetOutputType(size_t) const { return ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64; }
+    OrtStatusPtr CreateKernelV2(const OrtApi& api,const OrtKernelInfo* info,void** kernel) const noexcept {
+        try { *kernel=new Kernel<HalfActivation>(api,info); return nullptr; }
+        catch(const std::exception& e) { return api.CreateStatus(ORT_FAIL,e.what()); }
+        catch(...) { return api.CreateStatus(ORT_FAIL,"unknown final projection kernel construction failure"); }
+    }
 };
 
 }
