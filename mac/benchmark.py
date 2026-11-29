@@ -137,10 +137,27 @@ def count_provider_nodes(profiles, model, provider):
     return sum(int(value[0]) for key,value in profiles.get(model,{}).items()
                if key.split("/",1)[0] == provider)
 
+def coreml_targets(provider):
+    if provider=="cpu":return ()
+    if provider=="coreml-encoder":return (ENC,)
+    if provider=="coreml-synthesis":return (UNIT,VOC)
+    raise ValueError("unknown Core ML target profile")
+
+def parse_trace_models(value):
+    if not value:return ()
+    names=tuple(x.strip() for x in value.split(",") if x.strip())
+    if not names or len(set(names))!=len(names) or any(x not in GRAPHS for x in names):
+        raise argparse.ArgumentTypeError("trace models must be unique model filenames from the package")
+    return names
+
 class Sessions:
     def __init__(self, directory, args, output, stage):
         self.directory=directory;self.args=args;self.output=output;self.stage=stage
         self.loaded={}; self.placement={}; self.provider_options={}; self.profiles={}; self.load_log={}
+        self.coreml_errors={}
+        self.coreml_target_models=coreml_targets(args.provider)
+        if args.trace_models and not args.trace:raise ValueError("--trace-models requires --trace")
+        self.trace_models=set(args.trace_models or (GRAPHS if args.trace else ()))
         self.thread_pool_mode="per-session"
         if args.lifecycle=="persistent":
             setter=getattr(ort,"set_global_thread_pool_sizes",None)
@@ -164,21 +181,29 @@ class Sessions:
             opts.add_session_config_entry("session.inter_op.allow_spinning","0")
         elif self.args.quiet:
             emit("Warning: --quiet does not apply to the shared global thread pool; use staged lifecycle for quiet mode")
-        if self.args.trace:
+        if name in self.trace_models:
             opts.enable_profiling=True
             opts.profile_file_prefix=str(self.output/("ort-"+name))
         providers=["CPUExecutionProvider"]
-        if self.args.provider!="cpu" and name==ENC:
+        wants_coreml=name in self.coreml_target_models
+        if wants_coreml:
             if "CoreMLExecutionProvider" not in ort.get_available_providers():
-                raise RuntimeError("CoreML EP not available in this build")
-            providers=[("CoreMLExecutionProvider",{
-                "ModelFormat":"MLProgram","MLComputeUnits":self.args.compute_units,
-                "RequireStaticInputShapes":"0"}),"CPUExecutionProvider"]
+                self.coreml_errors[name]="CoreML EP not available in this build"
+            else:
+                providers=[("CoreMLExecutionProvider",{
+                    "ModelFormat":"MLProgram","MLComputeUnits":self.args.compute_units,
+                    "RequireStaticInputShapes":"0"}),"CPUExecutionProvider"]
         emit("Loading",name)
-        s=ort.InferenceSession(str(self.directory/name),opts,providers=providers)
+        try:
+            s=ort.InferenceSession(str(self.directory/name),opts,providers=providers)
+        except Exception as exc:
+            if not wants_coreml:raise
+            self.coreml_errors[name]=str(exc)
+            emit("CoreML session creation failed; retrying this graph on CPU:",name,exc)
+            s=ort.InferenceSession(str(self.directory/name),opts,providers=["CPUExecutionProvider"])
         s.disable_fallback()
-        if self.args.provider!="cpu" and name==ENC and "CoreMLExecutionProvider" not in s.get_providers():
-            raise RuntimeError("Requested CoreML EP was not registered")
+        if wants_coreml and "CoreMLExecutionProvider" not in s.get_providers():
+            self.coreml_errors.setdefault(name,"CoreML EP was not registered on the created session")
         self.loaded[name]=s; self.placement[name]=s.get_providers()
         try:self.provider_options[name]=s.get_provider_options()
         except Exception:self.provider_options[name]={}
@@ -191,7 +216,7 @@ class Sessions:
         if name not in self.loaded:return
         t=time.perf_counter()
         s=self.loaded.pop(name)
-        if self.args.trace:
+        if name in self.trace_models:
             path=Path(s.end_profiling())
             events=json.loads(path.read_text()); counts={}
             for e in events:
@@ -232,8 +257,11 @@ def run(args):
         raise ValueError("Staged lifecycle is EOF-only")
     if args.trace and args.lifecycle=="staged":
         raise ValueError("Tracing requires persistent sessions")
-    if args.require_coreml_placement and (args.provider!="coreml-encoder" or not args.trace):
-        raise ValueError("Core ML placement verification requires --provider coreml-encoder and --trace")
+    if args.require_coreml_placement:
+        targets=coreml_targets(args.provider)
+        traced=set(args.trace_models or (GRAPHS if args.trace else ()))
+        if not targets or not traced.issuperset(targets):
+            raise ValueError("Core ML placement verification requires tracing every targeted graph")
     directory=Path(args.model).resolve()
     emit("Verifying exact projected model SHA-256 files...")
     t=time.perf_counter();model_hash=verify_model(directory);verify_seconds=time.perf_counter()-t
@@ -321,21 +349,26 @@ def run(args):
         t=time.perf_counter();sessions.close_all();close=time.perf_counter()-t
     audio=np.concatenate(waves) if waves else np.empty(0,np.float32)
     h=token_hash(tokens)
-    coreml_nodes=count_provider_nodes(sessions.profiles,ENC,"CoreMLExecutionProvider")
-    coreml_node_time_ms=sum(int(value[1]) for key,value in sessions.profiles.get(ENC,{}).items()
-                            if key.split("/",1)[0]=="CoreMLExecutionProvider")/1000.0
-    coreml_placement_valid=None if args.provider=="cpu" else coreml_nodes>0
-    success=bool(final_eos and len(audio)>0 and np.sqrt(np.mean(audio**2))>1e-5
-                 and (not args.require_coreml_placement or coreml_placement_valid))
+    coreml_node_events_by_model={name:count_provider_nodes(sessions.profiles,name,"CoreMLExecutionProvider")
+                                 for name in sessions.coreml_target_models}
+    coreml_node_time_ms_by_model={name:sum(int(value[1]) for key,value in sessions.profiles.get(name,{}).items()
+                                  if key.split("/",1)[0]=="CoreMLExecutionProvider")/1000.0
+                                  for name in sessions.coreml_target_models}
+    coreml_nodes=sum(coreml_node_events_by_model.values())
+    coreml_placement_valid=None if args.provider=="cpu" else bool(sessions.coreml_target_models) and all(
+        coreml_node_events_by_model[name]>0 for name in sessions.coreml_target_models)
+    success=bool(final_eos and len(audio)>0 and np.sqrt(np.mean(audio**2))>1e-5)
     result={"status":"PASS" if success else "FAIL","scope":"offline WAV benchmark; prefix replay is not real microphone streaming",
         "architecture":platform.machine(),"platform":platform.platform(),"ort":ort.__version__,"available_providers":ort.get_available_providers(),
         "requested_provider":args.provider,"coreml_compute_units":args.compute_units,"registered_providers":sessions.placement,
-        "provider_options":sessions.provider_options,
-        "coreml_encoder_node_events":coreml_nodes,"coreml_encoder_node_time_ms":coreml_node_time_ms,
-        "coreml_placement_valid":coreml_placement_valid,
+        "provider_options":sessions.provider_options,"coreml_target_models":list(sessions.coreml_target_models),
+        "coreml_node_events_by_model":coreml_node_events_by_model,
+        "coreml_node_time_ms_by_model":coreml_node_time_ms_by_model,"coreml_node_events":coreml_nodes,
+        "coreml_session_errors":sessions.coreml_errors,"coreml_placement_valid":coreml_placement_valid,
         "require_coreml_placement":args.require_coreml_placement,
         "provider_note":"Node events establish ORT EP assignment only; they do not reveal whether Core ML internally used CPU, GPU or Neural Engine.",
-        "lifecycle":args.lifecycle,"threads":args.threads,"quiet":args.quiet,"thread_pool_mode":sessions.thread_pool_mode,"trace":args.trace,
+        "lifecycle":args.lifecycle,"threads":args.threads,"quiet":args.quiet,"thread_pool_mode":sessions.thread_pool_mode,
+        "trace":bool(sessions.trace_models),"trace_models":sorted(sessions.trace_models),
         "model_manifest_sha256":model_hash,"pcm_sha256":pcm_hash,"input_seconds":duration,"output_seconds":len(audio)/RATE,
         "target_tokens":len(tokens)-prefix_count,"token_sha256":h,"token_ids":tokens,"final_eos":final_eos,
         "reference_token_match":h==REFERENCE_TOKENS if pcm_hash==REFERENCE_PCM and args.schedule==0 else None,
@@ -358,12 +391,12 @@ def parser():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model");p.add_argument("--wav");p.add_argument("--output")
     p.add_argument("--schedule",type=int,choices=(0,64,256),default=0)
-    p.add_argument("--provider",choices=("cpu","coreml-encoder"),default="cpu")
+    p.add_argument("--provider",choices=("cpu","coreml-encoder","coreml-synthesis"),default="cpu")
     p.add_argument("--compute-units",choices=("ALL","CPUAndGPU","CPUAndNeuralEngine"),default="ALL")
     p.add_argument("--lifecycle",choices=("persistent","staged"),default="persistent")
     p.add_argument("--threads",type=int,choices=range(1,9),default=4)
-    p.add_argument("--trace",action="store_true");p.add_argument("--quiet",action="store_true")
-    p.add_argument("--require-coreml-placement",action="store_true")
+    p.add_argument("--trace",action="store_true");p.add_argument("--trace-models",type=parse_trace_models,default=())
+    p.add_argument("--quiet",action="store_true");p.add_argument("--require-coreml-placement",action="store_true")
     p.add_argument("--self-test",action="store_true")
     return p
 

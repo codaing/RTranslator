@@ -10,6 +10,17 @@ class BenchmarkTest(unittest.TestCase):
         self.assertTrue(callable(getattr(b.ort,"set_global_thread_pool_sizes",None)))
         self.assertTrue(hasattr(b.ort.SessionOptions(),"use_per_session_threads"))
 
+    def test_coreml_target_profiles(self):
+        self.assertEqual(b.coreml_targets("cpu"),())
+        self.assertEqual(b.coreml_targets("coreml-encoder"),(b.ENC,))
+        self.assertEqual(b.coreml_targets("coreml-synthesis"),(b.UNIT,b.VOC))
+        with self.assertRaises(ValueError):b.coreml_targets("invalid")
+
+    def test_trace_model_parser(self):
+        self.assertEqual(b.parse_trace_models("units.onnx,vocoder.onnx"),(b.UNIT,b.VOC))
+        with self.assertRaises(Exception):b.parse_trace_models("units.onnx,units.onnx")
+        with self.assertRaises(Exception):b.parse_trace_models("unknown.onnx")
+
     def test_provider_node_audit_counts_only_requested_provider(self):
         profiles={"encoder.int8.onnx":{
             "CoreMLExecutionProvider/Conv":[12,4500],

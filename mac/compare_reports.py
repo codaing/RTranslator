@@ -20,8 +20,9 @@ def main():
     candidate_dir,candidate=load(a.candidate)
     assert cpu["status"]=="PASS" and candidate["status"]=="PASS","both complete translations must pass"
     assert cpu["requested_provider"]=="cpu","reference report is not CPU"
-    assert candidate["requested_provider"]=="coreml-encoder","candidate is not Core ML encoder"
-    assert candidate["coreml_placement_valid"] and candidate["coreml_encoder_node_events"]>0,"no encoder node assigned to Core ML EP"
+    assert candidate["requested_provider"]=="coreml-synthesis","candidate is not Core ML synthesis"
+    targets=candidate["coreml_target_models"]
+    assert targets==["units.onnx","vocoder.onnx"],f"unexpected Core ML targets: {targets}"
     for key in ("model_manifest_sha256","pcm_sha256","input_seconds"):
         assert cpu[key]==candidate[key],f"mismatched {key}"
     for key in ("token_ids","token_sha256","final_eos","acoustic_units","unit_sha256","waveform_samples"):
@@ -31,12 +32,18 @@ def main():
     assert x.dtype==np.float32 and y.dtype==np.float32 and x.shape==y.shape,"waveform shape/dtype mismatch"
     nrms=float(np.sqrt(np.mean((x-y)**2))/max(np.sqrt(np.mean(x**2)),1e-12))
     assert nrms<=a.max_nrms,f"waveform NRMS {nrms:.6f} exceeds {a.max_nrms:.6f}"
-    print(json.dumps({
+    summary={
         "status":"PASS","token_exact":True,"unit_exact":True,"waveform_nrms":nrms,
         "cpu_processing_rtf":cpu["processing_rtf"],
         "coreml_processing_rtf":candidate["processing_rtf"],
         "coreml_speedup":cpu["processing_rtf"]/candidate["processing_rtf"],
-        "coreml_encoder_node_events":candidate["coreml_encoder_node_events"],
-        "coreml_provider_options":candidate["provider_options"].get("encoder.int8.onnx",{})
-    },indent=2))
+        "coreml_node_events_by_model":candidate["coreml_node_events_by_model"],
+        "coreml_node_time_ms_by_model":candidate["coreml_node_time_ms_by_model"],
+        "coreml_session_errors":candidate["coreml_session_errors"],
+        "coreml_provider_options":{name:candidate["provider_options"].get(name,{}) for name in targets},
+        "coreml_placement_valid":candidate["coreml_placement_valid"]
+    }
+    print(json.dumps(summary,indent=2))
+    if not candidate["coreml_placement_valid"]:
+        raise SystemExit("Speech parity completed, but Core ML did not execute nodes in every targeted synthesis graph")
 if __name__=="__main__":main()

@@ -106,9 +106,9 @@ jobs:
           set -euo pipefail
           engine=app/SeamlessMacBenchmark.app/Contents/Resources/engine/seamless-benchmark
           mkdir -p reports/cpu reports/coreml
-          "$engine" --model models --wav fixture/mandarin.wav --output reports/cpu --schedule 0 --provider cpu --lifecycle persistent --threads 3 --trace | tee reports/cpu-console.txt
-          "$engine" --model models --wav fixture/mandarin.wav --output reports/coreml --schedule 0 --provider coreml-encoder --compute-units CPUAndNeuralEngine --lifecycle persistent --threads 3 --trace --require-coreml-placement | tee reports/coreml-console.txt
-      - name: Verify provider placement, exact speech parity and generated audio
+          "$engine" --model models --wav fixture/mandarin.wav --output reports/cpu --schedule 0 --provider cpu --lifecycle persistent --threads 4 --trace --trace-models units.onnx,vocoder.onnx | tee reports/cpu-console.txt
+          "$engine" --model models --wav fixture/mandarin.wav --output reports/coreml --schedule 0 --provider coreml-synthesis --compute-units CPUAndNeuralEngine --lifecycle persistent --threads 4 --trace --trace-models units.onnx,vocoder.onnx --require-coreml-placement | tee reports/coreml-console.txt
+      - name: Verify synthesis provider placement, exact speech parity and generated audio
         run: |
           python3 mac/compare_reports.py --cpu reports/cpu/report.json --candidate reports/coreml/report.json
           python3 - <<'PY'

@@ -16,3 +16,12 @@
 
 ## First physical baseline (only after CI passes and when needed)
 Mac app: same model folder, 1.wav, One pass: EOF only (not streaming), CPU only (reference), Persistent sessions (speed), CPU threads 4, Disable idle CPU thread spinning unchecked, Trace ORT provider execution unchecked, Run WAV RTF benchmark once, Copy report. No add-on. If crash, copy console, do not repeat blindly. Compare against same exact input/model and report whether hashes and output agree. Goal still sustained streaming, not EOF-only speed.
+
+
+## macOS Core ML investigation update (2026-11-29)
+
+- Commit 6062ccd added a matched CPU/Core ML encoder trace and exact token/unit/waveform parity gate. CI build passed: 6 unit tests, Java-vs-NumPy frontend max absolute error 0.0, ARM64 app packaged.
+- Run 46259070631: CPU speech passed but profiling every graph distorted the measurement severely. Traced CPU run: processing RTF 13.740, 210.19 s compute on 15.30 s audio; decoder-step trace 139.03 s vs prior untraced 15.27 s. The decoder profile JSON was 189 MB. Do not use all-graph trace RTF as a performance result. Stage-only trace is now implemented.
+- Encoder Core ML session creation failed despite CoreMLExecutionProvider being registered. GetCapability selected 2,536/3,403 nodes in 274 partitions, then Core ML failed to build the MLProgram execution plan (error -14). ORT logged repeated zero-dimension {0} inputs from speech_encoder/.../self_attn/Slice_{1,3,5}_output_0; Core ML does not support zero-length tensor dimensions. This is a graph-compatibility failure, not a missing provider. The CPU reference passed with exact EOS, 64 target tokens, 643 acoustic units, 12.86 s output, peak RSS 4,895 MiB; traced RTF is invalid for comparison.
+- Next candidate is Core ML on UnitY2 + vocoder, avoiding the encoder's empty attention slices. Benchmark profiles only units.onnx and vocoder.onnx on both CPU and Core ML to retain comparable trace overhead while leaving the 24-layer autoregressive decoder unprofiled. A CPU retry is recorded if Core ML model compilation fails, and the report still contains full speech parity plus explicit per-graph placement/errors. CPU and candidate both use 4 threads.
+- Core ML node-kernel events prove ONNX Runtime assigned and ran nodes on CoreMLExecutionProvider, but do not prove internal GPU/ANE selection. Physical M1 throughput/thermal/unified-memory validation remains mandatory. No new quantization or fine-tuning.
