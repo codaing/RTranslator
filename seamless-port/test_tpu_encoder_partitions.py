@@ -44,8 +44,33 @@ class TestLower(unittest.TestCase):
         x={"fbank":np.array([[0.,1.,2.,3.]],np.float32)}
         block=make_module(nodes,["fbank"],["encoded"],{"w":init},Path("."),x)
         blob=quantize(block,[x],["fbank"],"linear-int8")
-        y,_,_,types=invoke(blob,x,["fbank"],["encoded"],"linear-int8",True)
+        y,_,_,types,_=invoke(blob,x,["fbank"],["encoded"],"linear-int8",True)
         self.assertGreater(types.get("FULLY_CONNECTED/int8",0),0)
         np.testing.assert_allclose(y["encoded"],x["fbank"]*2,atol=.05)
+
+    def test_float_profiles(self):
+        w=np.arange(64,dtype=np.float32).reshape(8,8)/64
+        init=nh.from_array(w,name="w")
+        nodes=[h.make_node("MatMul",["fbank","w"],["encoded"])]
+        x={"fbank":np.arange(8,dtype=np.float32).reshape(1,8)/8}
+        for profile in ["fp32","fp16-weights"]:
+            with self.subTest(profile=profile):
+                block=make_module(nodes,["fbank"],["encoded"],{"w":init},Path("."),x)
+                blob=quantize(block,[x],["fbank"],profile)
+                y,_,_,types,storage=invoke(blob,x,["fbank"],["encoded"],profile,True)
+                self.assertGreater(types.get("FULLY_CONNECTED/fp32",0),0)
+                if profile=="fp16-weights":self.assertGreater(storage.get("float16",0),0)
+                np.testing.assert_allclose(y["encoded"],x["fbank"]@w,rtol=.002,atol=.002)
+
+    def test_int16x8_dense(self):
+        w=np.arange(64,dtype=np.float32).reshape(8,8)/64
+        init=nh.from_array(w,name="w")
+        nodes=[h.make_node("MatMul",["fbank","w"],["encoded"])]
+        x={"fbank":np.arange(8,dtype=np.float32).reshape(1,8)/8}
+        block=make_module(nodes,["fbank"],["encoded"],{"w":init},Path("."),x)
+        blob=quantize(block,[x],["fbank"],"int16x8")
+        y,_,_,types,_=invoke(blob,x,["fbank"],["encoded"],"int16x8",True)
+        self.assertGreater(types.get("FULLY_CONNECTED/int16x8",0),0)
+        np.testing.assert_allclose(y["encoded"],x["fbank"]@w,rtol=.02,atol=.02)
 
 if __name__=="__main__":unittest.main()

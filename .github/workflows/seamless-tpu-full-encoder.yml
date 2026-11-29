@@ -1,4 +1,4 @@
-name: Speech encoder mixed precision TFLite feasibility
+name: Speech encoder hardware precision candidates
 on:
   push:
     branches: [seamless-streaming]
@@ -13,10 +13,15 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: tpu-full-encoder-${{ github.ref }}
+  group: tpu-encoder-precision-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   convert:
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [fp32, fp16-weights, int16x8]
+    name: Encoder ${{ matrix.profile }}
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     steps:
@@ -63,7 +68,14 @@ jobs:
         env:
           TF_NUM_INTRAOP_THREADS: '4'
           TF_NUM_INTEROP_THREADS: '1'
-        run: /tmp/tflite-env/bin/python -m unittest discover -s seamless-port -p test_tpu_encoder_partitions.py
+        run: |
+          cd seamless-port
+          /tmp/tflite-env/bin/python -m unittest test_tpu_encoder_partitions.TestLower.test_norm_feature_axis test_tpu_encoder_partitions.TestLower.test_depthwise_conv_and_gather test_tpu_encoder_partitions.TestLower.test_quantized_signature_and_live_cut
+          if [ "${{ matrix.profile }}" = int16x8 ]; then
+            /tmp/tflite-env/bin/python -m unittest test_tpu_encoder_partitions.TestLower.test_int16x8_dense
+          else
+            /tmp/tflite-env/bin/python -m unittest test_tpu_encoder_partitions.TestLower.test_float_profiles
+          fi
       - name: Convert and validate all static encoder partitions
         env:
           TF_NUM_INTRAOP_THREADS: '4'
@@ -71,16 +83,16 @@ jobs:
           OMP_NUM_THREADS: '4'
         run: |
           set -o pipefail
-          /tmp/tflite-env/bin/python -u seamless-port/tpu_encoder_partitions.py model-check/encoder.static.onnx encoder-report --profile linear-int8 2>&1 | tee encoder-report/conversion.log
+          /tmp/tflite-env/bin/python -u seamless-port/tpu_encoder_partitions.py model-check/encoder.static.onnx encoder-report --profile "${{ matrix.profile }}" 2>&1 | tee encoder-report/conversion.log
       - name: Record original model license
         if: always()
         run: |
           mkdir -p encoder-report
-          printf '%s\n' 'Meta SeamlessStreaming weights, CC BY-NC 4.0. Original revision 9a081e935c29c6b1e0e05bcbf3fcb623ad306524. Modified via ONNX and static INT8 TFLite conversion. Experimental, noncommercial only.' > encoder-report/MODEL-LICENSE.txt
+          printf '%s\n' 'Meta SeamlessStreaming weights, CC BY-NC 4.0. Original revision 9a081e935c29c6b1e0e05bcbf3fcb623ad306524. Modified via ONNX and static TFLite precision conversion. Experimental, noncommercial only.' > encoder-report/MODEL-LICENSE.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: full-encoder-host-screen
+          name: full-encoder-host-screen-${{ matrix.profile }}
           path: |
             encoder-report/*.json
             encoder-report/*.log
@@ -88,7 +100,7 @@ jobs:
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
-          name: full-encoder-int8-device-candidate-EXPERIMENTAL
+          name: full-encoder-${{ matrix.profile }}-device-candidate-EXPERIMENTAL
           path: |
             encoder-report/partition-candidate/
             encoder-report/MODEL-LICENSE.txt

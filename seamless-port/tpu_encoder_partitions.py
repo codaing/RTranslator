@@ -168,12 +168,26 @@ def make_module(nodes,ins,outs,weights,base,examples):
 
 def quantize(block,examples,ins,profile="int8"):
     converter=tf.lite.TFLiteConverter.from_concrete_functions([block.run.get_concrete_function()],block)
+    if profile=="fp32":
+        converter.target_spec.supported_ops=[tf.lite.OpsSet.TFLITE_BUILTINS]
+        return converter.convert()
     converter.optimizations=[tf.lite.Optimize.DEFAULT]
+    if profile=="fp16-weights":
+        converter.target_spec.supported_types=[tf.float16]
+        converter.target_spec.supported_ops=[tf.lite.OpsSet.TFLITE_BUILTINS]
+        return converter.convert()
     # Signature dictionary preserves input identity even if TFLite reorders inputs.
     converter.representative_dataset=lambda:({("input_"+str(i)):v[n] for i,n in enumerate(ins)} for v in examples)
     if profile=="int8":
         converter.target_spec.supported_ops=[tf.lite.OpsSet.TFLITE_BUILTINS_INT8]
         converter.inference_input_type=tf.int8;converter.inference_output_type=tf.int8
+        return converter.convert()
+    if profile=="int16x8":
+        # Keep unsupported arithmetic in float instead of forcing a
+        # conversion error. Use float boundaries; inspect actual 16x8 kernels.
+        converter.target_spec.supported_ops=[
+            tf.lite.OpsSet.EXPERIMENTAL_TFLITE_BUILTINS_ACTIVATIONS_INT16_WEIGHTS_INT8,
+            tf.lite.OpsSet.TFLITE_BUILTINS]
         return converter.convert()
     if profile!="linear-int8":raise ValueError("unknown quantization profile")
     # Keep normalization, attention products, residuals and nonlinear math
@@ -187,7 +201,7 @@ def quantize(block,examples,ins,profile="int8"):
         debug_dataset=converter.representative_dataset,debug_options=options)
     return debugger.get_nondebug_quantized_model()
 
-def invoke(blob, values, ins, outs, profile="int8", diagnostics=False):
+def invoke(blob, values, ins, outs, profile="int8", diagnostics=False, fixture=None):
     it=tf.lite.Interpreter(model_content=blob,num_threads=4,
         experimental_op_resolver_type=tf.lite.experimental.OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES)
     it.allocate_tensors()
@@ -201,17 +215,22 @@ def invoke(blob, values, ins, outs, profile="int8", diagnostics=False):
     def q(v,info):
         scale,zero=info["quantization"]
         if tuple(info["shape"])!=v.shape:raise ValueError("bad input shape")
-        if info["dtype"]==np.float32 and profile=="linear-int8":return v.astype(np.float32)
-        if info["dtype"]!=np.int8 or scale<=0:raise ValueError("bad integer input")
-        return np.clip(np.rint(v/scale)+zero,-128,127).astype(np.int8)
+        dtype=info["dtype"]
+        if dtype==np.float32 and profile!="int8":return v.astype(np.float32)
+        if dtype not in (np.int8,np.int16) or scale<=0:raise ValueError("bad integer input")
+        if profile=="int8" and dtype!=np.int8:raise ValueError("expected int8 input")
+        limits=np.iinfo(dtype)
+        return np.clip(np.rint(v/scale)+zero,limits.min,limits.max).astype(dtype)
     inputs={k:q(values[ins[i]],details[k]) for i,k in enumerate("input_"+str(j) for j in range(len(ins)))}
     start=time.perf_counter();raw=runner(**inputs);elapsed=time.perf_counter()-start
     result={}
     for i,n in enumerate(outs):
         key="output_"+str(i);scale,zero=od[key]["quantization"]
-        if od[key]["dtype"]==np.float32 and profile=="linear-int8":result[n]=raw[key]
+        dtype=od[key]["dtype"]
+        if dtype==np.float32 and profile!="int8":result[n]=raw[key]
         else:
-            if od[key]["dtype"]!=np.int8 or scale<=0:raise ValueError("bad integer output")
+            if dtype not in (np.int8,np.int16) or scale<=0:raise ValueError("bad integer output")
+            if profile=="int8" and dtype!=np.int8:raise ValueError("expected int8 output")
             result[n]=(raw[key].astype(np.float32)-zero)*scale
     ops=collections.Counter(v["op_name"] for v in it._get_ops_details())
     if any(k.startswith("Flex") or k=="CUSTOM" for k in ops):raise ValueError("nonbuiltin op")
@@ -224,9 +243,30 @@ def invoke(blob, values, ins, outs, profile="int8", diagnostics=False):
         if kind not in linear:continue
         indices=list(op["inputs"][:2])+list(op["outputs"])
         dtypes=[tensors[int(i)]["dtype"] for i in indices]
-        mode="int8" if all(t==np.int8 for t in dtypes) else "other"
+        if all(t==np.int8 for t in dtypes):mode="int8"
+        elif dtypes[:2]==[np.int16,np.int8] and all(t==np.int16 for t in dtypes[2:]):mode="int16x8"
+        elif all(t==np.float32 for t in dtypes):mode="fp32"
+        else:mode="/".join(np.dtype(t).name for t in dtypes)
         types[kind+"/"+mode]+=1
-    return result,elapsed,dict(ops),dict(types)
+    storage=collections.Counter(np.dtype(t["dtype"]).name for t in tensors.values())
+    if fixture is not None:
+        # Exact host inputs/outputs for each block of the chained test.
+        # Independent device block validation is not end-to-end execution.
+        io={"inputs":[],"outputs":[]}
+        for direction,arrays,infos,names,keys in (
+                ("inputs",inputs,details,ins,expected_in),
+                ("outputs",raw,od,outs,expected_out)):
+            prefix="input_" if direction=="inputs" else "output_"
+            for i,n in enumerate(names):
+                key=prefix+str(i);info=infos[key];v=arrays[key]
+                filename=fixture.name+"."+key+".bin"
+                v.astype(v.dtype.newbyteorder("<"),copy=False).tofile(fixture.parent/filename)
+                io[direction].append({"activation":n,"signature":key,"tensor_name":info["name"],
+                    "tensor_index":int(info["index"]),"shape":list(v.shape),"dtype":v.dtype.name,
+                    "quantization":[float(info["quantization"][0]),int(info["quantization"][1])],
+                    "file":filename})
+        (fixture.parent/(fixture.name+".io.json")).write_text(json.dumps(io,indent=2)+"\n")
+    return result,elapsed,dict(ops),dict(types),dict(storage)
 
 def run(path,report,profile="int8"):
     model=onnx.load(str(path),load_external_data=False);g=model.graph
@@ -244,7 +284,8 @@ def run(path,report,profile="int8"):
             tf.keras.backend.clear_session()
             block=make_module(nodes[start:end],ins,outs,weights,path.parent,samples[-1])
             blob=quantize(block,samples[:-1],ins,profile)
-            q,elapsed,ops,types=invoke(blob,quantized,ins,outs,profile,True)
+            name=f"encoder-part-{i:02d}.tflite"
+            q,elapsed,ops,types,storage=invoke(blob,quantized,ins,outs,profile,True,candidate/Path(name).stem)
             local,_,_=invoke(blob,samples[-1],ins,outs,profile)
             quantized.update(q)
             for v in samples:
@@ -260,12 +301,14 @@ def run(path,report,profile="int8"):
             local_nrms={n:error(local[n],samples[-1][n]) for n in outs}
             chained_nrms={n:error(quantized[n],samples[-1][n]) for n in outs}
             print("block error",json.dumps({"partition":i,"local_nrms":local_nrms,"chained_nrms":chained_nrms,"linear_types":types}),flush=True)
-            name=f"encoder-part-{i:02d}.tflite";(candidate/name).write_bytes(blob)
+            (candidate/name).write_bytes(blob)
             rows.append({"file":name,"node_range":[start,end],"input_names":ins,"output_names":outs,
                          "input_signature":["input_"+str(j) for j in range(len(ins))],
                          "output_signature":["output_"+str(j) for j in range(len(outs))],
                          "live_after":sorted(live),"bytes":len(blob),"host_cpu_seconds":elapsed,"operators":ops,
-                         "linear_kernel_types":types,"local_nrms":local_nrms,"chained_nrms":chained_nrms})
+                         "linear_kernel_types":types,"tensor_dtype_counts":storage,
+                         "io_manifest":Path(name).stem+".io.json",
+                         "local_nrms":local_nrms,"chained_nrms":chained_nrms})
             del blob,block;gc.collect()
         def nrms(y):
             if y.shape!=reference.shape or not np.isfinite(y).all():raise ValueError("invalid final output")
@@ -274,23 +317,38 @@ def run(path,report,profile="int8"):
         coverage=collections.Counter()
         for row in rows:coverage.update(row["linear_kernel_types"])
         integer=sum(v for k,v in coverage.items() if k.endswith("/int8"))
+        wide=sum(v for k,v in coverage.items() if k.endswith("/int16x8"))
         total=sum(coverage.values())
-        result={"profile":profile,"partitions":rows,"float_nrms":float_error,"int8_nrms":int_error,
+        fp16_tensors=sum(r["tensor_dtype_counts"].get("float16",0) for r in rows)
+        profile_ok={"fp32":total>0,"fp16-weights":fp16_tensors>0,
+                    "int16x8":wide>0,"linear-int8":integer>0,"int8":integer>0}[profile]
+        limit=1e-4 if profile=="fp32" else .05
+        result={"profile":profile,"partitions":rows,"float_nrms":float_error,"candidate_nrms":int_error,
                 "linear_kernel_types":dict(coverage),"int8_linear_op_fraction":integer/max(total,1),
-                "host_screen_pass":float_error<=1e-4 and int_error<=0.05 and integer>0,
+                "int16x8_linear_op_fraction":wide/max(total,1),"fp16_tensor_count":fp16_tensors,
+                "host_cpu_seconds_sum":sum(r["host_cpu_seconds"] for r in rows),
+                "host_screen_pass":float_error<=1e-4 and int_error<=limit and profile_ok,
                 "scope":"one fixed shape; overlapping public calibration and test windows; no TPU proof"}
         (report/"encoder-tflite-report.json").write_text(json.dumps(result,indent=2)+"\n")
         print(json.dumps(result),flush=True)
-        if not result["host_screen_pass"]:raise ValueError("full chained encoder did not pass FP32/INT8 gates")
+        if not result["host_screen_pass"]:raise ValueError("full chained encoder did not pass reference and precision gates")
         (candidate/"manifest.json").write_text(json.dumps(result,indent=2)+"\n")
         np.save(candidate/"test.npy",x);np.save(candidate/"reference.npy",reference)
-        np.save(candidate/"host-int8-output.npy",quantized["encoded"])
-        (candidate/"MODEL-LICENSE.txt").write_text("Meta SeamlessStreaming weights CC BY-NC 4.0, revision 9a081e935c29c6b1e0e05bcbf3fcb623ad306524; modified with static graph partition and INT8 conversion. Experimental noncommercial only.\n")
+        np.save(candidate/"host-candidate-output.npy",quantized["encoded"])
+        (candidate/"DEVICE-TEST.txt").write_text(
+            "Fixed input [1,1332,80]. All block IO manifests contain exact host-chain raw input/output bytes. "
+            "Test on google-edgetpu with NNAPI CPU disabled, explicit accelerator name and provider/delegation evidence. "
+            "FP32 and FP16-weight profiles permit an additional NNAPI relaxed FP16 test (nnapi_allow_fp16=true); "
+            "FP16 weight storage is not evidence of FP16 arithmetic. "
+            "Also compare TFLite GPU delegate for floating-point models. "
+            "Independent block results do not establish full-chain speed or accuracy. "
+            "No APK integration, no arbitrary lengths, no speech accuracy claim.\n")
+        (candidate/"MODEL-LICENSE.txt").write_text("Meta SeamlessStreaming weights CC BY-NC 4.0, revision 9a081e935c29c6b1e0e05bcbf3fcb623ad306524; modified with static graph partition and TFLite precision conversion. Experimental noncommercial only.\n")
     except Exception:
         shutil.rmtree(candidate,ignore_errors=True)
         raise
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("model",type=Path);p.add_argument("report",type=Path)
-    p.add_argument("--profile",choices=["int8","linear-int8"],default="int8")
+    p.add_argument("--profile",choices=["int8","linear-int8","fp32","fp16-weights","int16x8"],default="int8")
     a=p.parse_args();run(a.model.resolve(),a.report,a.profile)
