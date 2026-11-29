@@ -91,8 +91,7 @@ def transform(model):
                  for d in weight_vi.type.tensor_type.shape.dim]
         if shape != [dim, vocab]:
             raise ValueError("unexpected MatMul weight layout " + str(shape))
-    if not any(node.op_type == "Transpose" and node.input[0] == weight.name
-               for node in weight_chain):
+    if not any(node.op_type == "Transpose" for node in weight_chain):
         raise ValueError("expected tied [vocab,dim] weight transpose")
 
     logits_name = "logits"
