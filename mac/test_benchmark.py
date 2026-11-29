@@ -6,6 +6,10 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import benchmark as b
 
 class BenchmarkTest(unittest.TestCase):
+    def test_shared_global_thread_pool_api_available(self):
+        self.assertTrue(callable(getattr(b.ort,"set_global_thread_pool_sizes",None)))
+        self.assertTrue(hasattr(b.ort.SessionOptions(),"use_per_session_threads"))
+
     def test_frontend_and_schedule(self):
         pcm=np.random.default_rng(42).integers(-32768,32767,213440,dtype=np.int16)
         full=b.filterbank(pcm)
