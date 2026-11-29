@@ -11,6 +11,22 @@ import java.io.InputStream;
 
 @RunWith(AndroidJUnit4.class)
 public class RuntimeTest {
+    @Test public void decoderProfileAggregatesKernelEvents() throws Exception {
+        android.content.Context target=InstrumentationRegistry.getInstrumentation().getTargetContext();
+        File trace=File.createTempFile("decoder-profile-",".json",target.getCacheDir());
+        try{
+            String json="["+
+                "{\\"cat\\":\\"Node\\",\\"name\\":\\"MatMul_1_kernel_time\\",\\"dur\\":1200,\\"args\\":{\\"provider\\":\\"CPUExecutionProvider\\",\\"op_name\\":\\"MatMul\\"}},"+
+                "{\\"cat\\":\\"Node\\",\\"name\\":\\"MatMul_2_kernel_time\\",\\"dur\\":800,\\"args\\":{\\"provider\\":\\"CPUExecutionProvider\\",\\"op_name\\":\\"MatMul\\"}},"+
+                "{\\"cat\\":\\"Node\\",\\"name\\":\\"Softmax_1_kernel_time\\",\\"dur\\":500,\\"args\\":{\\"provider\\":\\"CPUExecutionProvider\\",\\"op_name\\":\\"Softmax\\"}},"+
+                "{\\"cat\\":\\"Node\\",\\"name\\":\\"not_a_kernel\\",\\"dur\\":9000,\\"args\\":{\\"provider\\":\\"CPUExecutionProvider\\",\\"op_name\\":\\"Add\\"}}]";
+            try(FileOutputStream out=new FileOutputStream(trace)){out.write(json.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+            java.util.Map<String,long[]> totals=ProviderProfile.summarize(trace);
+            assertEquals(1,totals.size());
+            assertArrayEquals(new long[]{3,2500},totals.get("CPUExecutionProvider"));
+        }finally{trace.delete();}
+    }
+
     @Test public void realModelVulkanProjectionMatchesCpuReference() throws Exception {
         // Generic synthetic APKs do not carry the large real-model fixture. The dedicated
         // real-projection workflow embeds it and requires this test to execute and pass.
