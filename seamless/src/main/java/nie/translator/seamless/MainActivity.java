@@ -156,7 +156,7 @@ public final class MainActivity extends Activity {
         hardware.setAdapter(accelerators);
         panel.addView(hardware);
         traceProviders = new CheckBox(this);
-        traceProviders.setText("Trace decoder operator timings only (diagnostic; slower)");
+        traceProviders.setText("Trace targeted ORT operator timings (diagnostic; slower)");
         panel.addView(traceProviders);
         runBenchmark = new Button(this);
         runBenchmark.setText("Run WAV RTF benchmark");
