@@ -39,6 +39,11 @@ class IncrementalDecoder:
         self.session=session;self.meta=meta;self.encoded=encoded
         self.projected=projected or {}
         self.input_names={x.name for x in session.get_inputs()}
+        output_names={x.name for x in session.get_outputs()}
+        self.token_output="token_id" if "token_id" in output_names else "logits"
+        self.requested_outputs=[
+            self.token_output if name=="logits" else name
+            for name in meta["output_names"]]
         self.caches=[np.empty((1,int(meta["heads"]),0,int(meta["head_dim"])),dtype=np.float32)
                      for _ in meta["past_names"]]
 
@@ -49,20 +54,27 @@ class IncrementalDecoder:
         feeds.update({name:value for name,value in zip(self.meta["past_names"],self.caches)})
         feeds.update(self.projected)
         feeds={k:v for k,v in feeds.items() if k in self.input_names}
-        values=self.session.run(self.meta["output_names"],feeds)
-        logits,features,choose=values[:3]
-        self.caches=values[3:]
-        if not all(np.isfinite(x).all() for x in (logits,features,choose)):
-            raise RuntimeError("non-finite incremental decoder output")
-        token=int(logits[0,-1].argmax())
+        values=self.session.run(self.requested_outputs,feeds)
+        if self.token_output=="token_id":
+            token=int(np.asarray(values[0]).reshape(-1)[-1])
+            features,choose=values[1:3]
+            self.caches=values[3:]
+            if not all(np.isfinite(x).all() for x in (features,choose)):
+                raise RuntimeError("non-finite incremental decoder output")
+        else:
+            logits,features,choose=values[:3]
+            self.caches=values[3:]
+            if not all(np.isfinite(x).all() for x in (logits,features,choose)):
+                raise RuntimeError("non-finite incremental decoder output")
+            token=int(logits[0,-1].argmax())
         probability=float(np.min(choose[...,-1,-1]))
         return token,probability,features
-
 
 def resolve_decoder(directory,source_projections=False):
     directory=Path(directory)
     incremental=directory/"decoder.incremental.fp16.onnx"
-    cached=directory/"decoder.cached-step.onnx"
+    argmax=directory/"decoder.cached-step.final-proj-argmax.onnx"
+    cached=argmax if argmax.is_file() else directory/"decoder.cached-step.onnx"
     projection=directory/"decoder.source-projections.onnx"
     if cached.is_file():
         if not source_projections:
@@ -77,7 +89,7 @@ def resolve_decoder(directory,source_projections=False):
     return False,"decoder.int8.onnx",None
 
 
-def run(directory,fbank,out,update_frames=64,session_profile='default',source_projections=False,threads=4,encoder_window=0,unit_duration_gate=False,prefill_tail=0,prefill_refresh=0):
+def run(directory,fbank,out,update_frames=64,session_profile='default',source_projections=False,threads=4,encoder_window=0,unit_duration_gate=False,prefill_tail=0,prefill_refresh=0,custom_ops_library=None):
     directory=Path(directory)
     meta=json.loads((directory/"tokenizer.json").read_text())
     features=np.fromfile(fbank,dtype="<f4").reshape(-1,80)
@@ -92,6 +104,8 @@ def run(directory,fbank,out,update_frames=64,session_profile='default',source_pr
     if incremental:
         configure_fp16(decoder_opts,session_profile)
         configure_fp16(opts,session_profile)
+        if custom_ops_library:
+            decoder_opts.register_custom_ops_library(str(custom_ops_library))
     else:
         if session_profile!='default':raise ValueError('profile applies only to incremental model')
         configure_native(decoder_opts)
@@ -136,8 +150,8 @@ def run(directory,fbank,out,update_frames=64,session_profile='default',source_pr
         decoder_calls+=1;decoder_input_tokens+=len(ids)
         return result
 
-    if update_frames<32 or update_frames>160 or update_frames%32:
-        raise ValueError("update_frames must be a multiple of 32 between 32 and 160")
+    if update_frames!=0 and (update_frames<32 or update_frames>160 or update_frames%32):
+        raise ValueError("update_frames must be 0 (EOF-only) or a multiple of 32 between 32 and 160")
     if encoder_window not in (0,384,768,1152):
         raise ValueError("unsupported encoder context experiment")
     if encoder_window and update_frames%16:
@@ -161,7 +175,8 @@ def run(directory,fbank,out,update_frames=64,session_profile='default',source_pr
     previous_count=0
     encoder_frames=0
     end=len(features)&~1
-    for update_index,count in enumerate(list(range(192,end,update_frames))+[end]):
+    update_counts=[end] if update_frames==0 else list(range(192,end,update_frames))+[end]
+    for update_index,count in enumerate(update_counts):
         t0=time.monotonic();finished=count==end
         phase_start=time.monotonic()
         # Measured stride = 16 raw frames per encoder state. For irregular
@@ -280,7 +295,7 @@ def run(directory,fbank,out,update_frames=64,session_profile='default',source_pr
             w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000)
             w.writeframes((np.clip(pcm,-1,1)*32767).astype("<i2").tobytes())
     elapsed=time.monotonic()-start
-    success=bool(first_audio and first_audio["before_eof"] and len(pcm)>=8000 and
+    success=bool(first_audio and (first_audio["before_eof"] or update_frames==0) and len(pcm)>=8000 and
                  np.sqrt(np.mean(pcm**2))>1e-5 and len(tokens)>4)
     result={"result":"PASS" if success else "FAIL",
        "scope":"host waveform smoke only, not translation quality or Android speed",
@@ -312,4 +327,5 @@ if __name__=="__main__":
     p.add_argument("--unit-duration-gate",action="store_true")
     p.add_argument("--prefill-tail",type=int,choices=(0,1,4,8),default=0)
     p.add_argument('--prefill-refresh',type=int,default=0)
-    a=p.parse_args();run(a.directory,a.features,a.output,a.update_frames,a.session_profile,a.source_projections,a.threads,a.encoder_window,a.unit_duration_gate,a.prefill_tail,a.prefill_refresh)
+    p.add_argument('--custom-ops-library',type=Path)
+    a=p.parse_args();run(a.directory,a.features,a.output,a.update_frames,a.session_profile,a.source_projections,a.threads,a.encoder_window,a.unit_duration_gate,a.prefill_tail,a.prefill_refresh,a.custom_ops_library)
