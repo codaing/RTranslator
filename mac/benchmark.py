@@ -1,0 +1,335 @@
+"""Offline macOS/ARM64 WAV benchmark using the existing projected model.
+
+No model downloads, no network, no additional quantization. Streaming schedule
+is an offline accelerated replay of the Android prefix policy, not live input.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import platform
+import re
+import resource
+import shutil
+import subprocess
+import sys
+import time
+import wave
+
+import numpy as np
+import onnxruntime as ort
+
+MANIFEST = "155a98d195871cb43d7b4e025033948037c390bec8e6338617ec83c90c015107"
+REFERENCE_PCM = "c97190975ee8d73932af558bbcaf7e827dcbca39cf65acbb295a06993eef26c8"
+REFERENCE_TOKENS = "f73e7b07c17786a921f097ddbab2fd8afdb15ce8156bfdb60160544882cd4aba"
+ENC, PROJ, DEC, UNIT, VOC = ("encoder.int8.onnx", "decoder.source-projections.onnx",
+                              "decoder.cached-step.onnx", "units.onnx", "vocoder.onnx")
+GRAPHS = (ENC, PROJ, DEC, UNIT, VOC)
+REQUIRED = set(GRAPHS) | {"tokenizer.json", "decoder.incremental.meta.json"}
+RATE = 16000
+
+def digest(path):
+    h = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for chunk in iter(lambda: f.read(4*1024*1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def verify_model(directory):
+    directory = Path(directory)
+    manifest = directory / "sha256.json"
+    if manifest.stat().st_size > 8*1024*1024 or digest(manifest) != MANIFEST:
+        raise ValueError("Expected the ORIGINAL projected FP16 model manifest (not the older incremental or tied INT8 package)")
+    hashes = json.loads(manifest.read_text())
+    if not REQUIRED.issubset(hashes):
+        raise ValueError("Missing required projected model files")
+    for name, expected in hashes.items():
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,240}", name) or name in (".", ".."):
+            raise ValueError("Unsafe model path")
+        p = directory / name
+        if p.is_symlink() or not p.is_file() or digest(p) != expected:
+            raise ValueError("Model integrity check failed: " + name)
+    return MANIFEST
+
+def read_wav(path):
+    with wave.open(str(path), "rb") as f:
+        if (f.getnchannels(), f.getsampwidth(), f.getframerate(), f.getcomptype()) != (1, 2, RATE, "NONE"):
+            raise ValueError("Use mono 16 kHz signed 16-bit PCM WAV")
+        n = f.getnframes()
+        if not RATE <= n <= 30*RATE:
+            raise ValueError("Use 1–30 seconds for this initial benchmark")
+        raw = f.readframes(n)
+        if len(raw) != n*2:
+            raise ValueError("Truncated WAV")
+    return np.frombuffer(raw, dtype="<i2"), hashlib.sha256(raw).hexdigest()
+
+def filterbank(pcm):
+    """Equivalent to Android StreamingFbank, float64 frontend -> float32."""
+    if len(pcm) < 400:
+        return np.empty((0,80), np.float32)
+    x = np.lib.stride_tricks.sliding_window_view(pcm,400)[::160].astype(np.float64)
+    x -= x.mean(axis=1,keepdims=True)
+    previous = np.concatenate((x[:,:1],x[:,:-1]),axis=1)
+    window = (0.5-0.5*np.cos(2*np.pi*np.arange(400)/399))**0.85
+    spectrum = np.fft.rfft((x-0.97*previous)*window,n=512,axis=1)
+    power = spectrum.real**2+spectrum.imag**2
+    mel = lambda v:1127*np.log1p(v/700)
+    points = np.linspace(mel(20),mel(8000),82)
+    bins = mel(np.arange(257)*RATE/512)
+    weights = np.maximum(0,np.minimum((bins[None,:]-points[:-2,None])/(points[1:-1,None]-points[:-2,None]),
+                                     (points[2:,None]-bins[None,:])/(points[2:,None]-points[1:-1,None])))
+    return np.log(np.maximum(power @ weights.T,np.finfo(np.float32).eps)).astype(np.float32)
+
+def schedule(n,interval):
+    previous = 0
+    for consumed in range(5120,n+5120,5120):
+        consumed = min(consumed,n)
+        count = max(0, (consumed-400)//160+1)&~1
+        if interval and count >= 192 and count-previous >= interval:
+            yield consumed,count,False
+            previous = count
+    count = max(0,(n-400)//160+1)&~1
+    if count>=2:
+        yield n,count,True
+
+def map_chars(tokens,meta):
+    table=meta["table"]; chars=[]; lengths=[0]*len(tokens)
+    for i in range(2,len(tokens)):
+        token=tokens[i]
+        if token in (meta["eos"],meta["pad"]):break
+        ids,punc,space=table[token]; n=len(ids)
+        if token!=meta["unk"]:
+            if punc and i+1<len(tokens) and table[tokens[i+1]][2]:n+=1
+            elif i>2 and table[tokens[i-1]][1] and space:n-=1
+        lengths[i-1]=n;chars.extend(ids)
+    if sum(lengths)!=len(chars) or min(lengths)<0:raise ValueError("character mapping alignment")
+    return np.asarray([chars],np.int64),np.asarray([lengths],np.int64)
+
+def finite(*values):
+    if not all(np.isfinite(v).all() for v in values):
+        raise ValueError("Nonfinite model output")
+
+def token_hash(tokens):
+    return hashlib.sha256(np.asarray(tokens,dtype="<i8").tobytes()).hexdigest()
+
+def rss_peak():
+    x=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return x/(1024*1024 if sys.platform=="darwin" else 1024)
+
+def emit(*args):
+    print(*args,flush=True)
+
+class Sessions:
+    def __init__(self, directory, args, output, stage):
+        self.directory=directory;self.args=args;self.output=output;self.stage=stage
+        self.loaded={}; self.placement={}; self.profiles={}; self.load_log={}
+    def open(self,name):
+        if name in self.loaded:return self.loaded[name]
+        t=time.perf_counter()
+        opts=ort.SessionOptions()
+        opts.intra_op_num_threads=self.args.threads
+        opts.inter_op_num_threads=1
+        if self.args.quiet:
+            opts.add_session_config_entry("session.intra_op.allow_spinning","0")
+            opts.add_session_config_entry("session.inter_op.allow_spinning","0")
+        if self.args.trace:
+            opts.enable_profiling=True
+            opts.profile_file_prefix=str(self.output/("ort-"+name))
+        providers=["CPUExecutionProvider"]
+        if self.args.provider!="cpu" and name==ENC:
+            if "CoreMLExecutionProvider" not in ort.get_available_providers():
+                raise RuntimeError("CoreML EP not available in this build")
+            providers=[("CoreMLExecutionProvider",{
+                "ModelFormat":"MLProgram","MLComputeUnits":self.args.compute_units,
+                "RequireStaticInputShapes":"0"}),"CPUExecutionProvider"]
+        emit("Loading",name)
+        s=ort.InferenceSession(str(self.directory/name),opts,providers=providers)
+        s.disable_fallback()
+        if self.args.provider!="cpu" and name==ENC and "CoreMLExecutionProvider" not in s.get_providers():
+            raise RuntimeError("Requested CoreML EP was not registered")
+        self.loaded[name]=s; self.placement[name]=s.get_providers()
+        elapsed=time.perf_counter()-t
+        self.stage["session_load"]+=elapsed
+        self.load_log[name]=elapsed
+        emit(f"Loaded {name}: {elapsed:.3f}s; peak RSS {rss_peak():.0f} MiB; {s.get_providers()}")
+        return s
+    def close(self,name):
+        if name not in self.loaded:return
+        t=time.perf_counter()
+        s=self.loaded.pop(name)
+        if self.args.trace:
+            path=Path(s.end_profiling())
+            events=json.loads(path.read_text()); counts={}
+            for e in events:
+                if e.get("cat")!="Node" or not e.get("name","").endswith("_kernel_time"):continue
+                a=e.get("args",{}); key=a.get("provider","unknown")+"/"+a.get("op_name","unknown")
+                row=counts.setdefault(key,[0,0]);row[0]+=1;row[1]+=e.get("dur",0)
+            self.profiles[name]=counts
+            del events
+            # Keep the raw trace on disk for detailed inspection.
+        del s
+        self.stage["session_release"]+=time.perf_counter()-t
+    def close_all(self):
+        for name in list(self.loaded):self.close(name)
+
+class Decoder:
+    def __init__(self,s,meta,encoded,projected):
+        self.s=s;self.meta=meta;self.encoded=encoded;self.projected=projected
+        self.inputs={x.name for x in s.get_inputs()}
+        self.caches=[np.empty((1,int(meta["heads"]),0,int(meta["head_dim"])),np.float32)
+                     for _ in meta["past_names"]]
+        self.rows=[]
+    def step(self,ids,position):
+        feeds={"tokens":np.asarray([ids],np.int64),"encoded":self.encoded,
+               "position":np.asarray([position],np.int64)}
+        feeds.update(zip(self.meta["past_names"],self.caches));feeds.update(self.projected)
+        if not self.inputs.issubset(feeds):raise ValueError("Decoder input interface mismatch")
+        values=self.s.run(self.meta["output_names"],{k:v for k,v in feeds.items() if k in self.inputs})
+        logits,features,choose=values[:3];self.caches=values[3:]
+        finite(logits,features,choose)
+        p=float(np.min(choose[...,-1,-1]))
+        if not 0<=p<=1:raise ValueError("Invalid decoder decision")
+        self.rows.extend(features[0])
+        return int(logits[0,-1].argmax()),p
+
+def run(args):
+    out=Path(args.output).resolve();out.mkdir(parents=True,exist_ok=True)
+    if args.lifecycle=="staged" and args.schedule!=0:
+        raise ValueError("Staged lifecycle is EOF-only")
+    if args.trace and args.lifecycle=="staged":
+        raise ValueError("Tracing requires persistent sessions")
+    directory=Path(args.model).resolve()
+    emit("Verifying exact projected model SHA-256 files...")
+    t=time.perf_counter();model_hash=verify_model(directory);verify_seconds=time.perf_counter()-t
+    pcm,pcm_hash=read_wav(args.wav);duration=len(pcm)/RATE
+    meta=json.loads((directory/"tokenizer.json").read_text())
+    dm=json.loads((directory/"decoder.incremental.meta.json").read_text())
+    tokens=list(meta["prefix"]);prefix_count=len(tokens)
+    stage={k:0.0 for k in ("filterbank","encoder","source_projections","decoder_prefill","decoder_steps","decoder_comma","units","vocoder","session_load","session_release")}
+    sessions=Sessions(directory,args,out,stage)
+    waves=[];unit_count=0;duration_start=0;first=None;final_eos=False;encoder_calls=0;decoder_calls=0
+    initial_load=0.;compute=0.;close=0.;decisions=[]
+    start=time.perf_counter()
+    try:
+        if args.lifecycle=="persistent":
+            for name in GRAPHS:sessions.open(name)
+        initial_load=time.perf_counter()-start
+        stage["session_load"]=0.
+        begin=time.perf_counter()
+        # Compute filterbank per consumed chunk, avoiding future source context.
+        features=np.empty((0,80),np.float32); seen=0
+        for consumed,count,finished in schedule(len(pcm),args.schedule):
+            t=time.perf_counter()
+            # Each frame starts at 160*n; retain only new frames, including
+            # the 240-sample overlap. Never recompute an already seen frame.
+            if count>seen:
+                new=filterbank(pcm[seen*160:consumed])[:count-seen]
+                if len(new)!=count-seen:raise ValueError("Filterbank schedule mismatch")
+                features=np.concatenate((features,new));seen=count
+            stage["filterbank"]+=time.perf_counter()-t
+            emit(f"Source {consumed/RATE:.2f}/{duration:.2f}s, EOF={finished}")
+            e=sessions.open(ENC);t=time.perf_counter()
+            encoded=e.run(["encoded"],{"fbank":features[None,:count,:]})[0]
+            finite(encoded);stage["encoder"]+=time.perf_counter()-t;encoder_calls+=1
+            del e
+            if args.lifecycle=="staged":sessions.close(ENC)
+            p=sessions.open(PROJ);t=time.perf_counter()
+            names=[o.name for o in p.get_outputs()]
+            projected=dict(zip(names,p.run(names,{"encoded":encoded})))
+            stage["source_projections"]+=time.perf_counter()-t;del p
+            if args.lifecycle=="staged":sessions.close(PROJ)
+            d=Decoder(sessions.open(DEC),dm,encoded,projected)
+            old=len(tokens);t=time.perf_counter()
+            tok,prob=d.step(tokens,0);stage["decoder_prefill"]+=time.perf_counter()-t;decoder_calls+=1
+            decisions.append({"source_samples":consumed,"finished":finished,"prefix_tokens":old,"token":tok,"p_choose":prob})
+            for _ in range(101 if finished and args.schedule==0 else 50):
+                if tok==meta["eos"] or (not finished and prob<0.5):break
+                if len(tokens)-prefix_count>=100:raise ValueError("100-token experimental context limit")
+                tokens.append(tok);t=time.perf_counter()
+                tok,prob=d.step([tok],len(tokens)-1);stage["decoder_steps"]+=time.perf_counter()-t;decoder_calls+=1
+            if finished:final_eos=tok==meta["eos"]
+            synth=None
+            if len(tokens)-prefix_count>=2 and (finished or len(tokens)>old):
+                chars,lengths=map_chars(tokens+[meta["comma"]],meta)
+                if chars.size:
+                    t=time.perf_counter();d.step([meta["comma"]],len(tokens))
+                    stage["decoder_comma"]+=time.perf_counter()-t;decoder_calls+=1
+                    synth=np.asarray([d.rows],np.float32)
+                    if synth.shape[1]!=len(tokens)+1:raise ValueError("Decoder feature alignment")
+            del d,projected,encoded
+            if args.lifecycle=="staged":sessions.close(DEC)
+            if synth is None:continue
+            u=sessions.open(UNIT);t=time.perf_counter()
+            logits,durations=u.run(["logits","durations"],{"features":synth,"chars":chars,"char_lens":lengths})
+            finite(logits,durations);dur=durations[0]
+            if duration_start>len(dur) or np.any(dur<0) or int(dur.sum())!=logits.shape[1]:
+                raise ValueError("Invalid unit duration context")
+            offset=int(dur[:duration_start].sum());ids=logits[0,offset:].argmax(-1)
+            ids=(np.where((ids==1)|(ids==2),5,ids)-4).astype(np.int64)
+            stage["units"]+=time.perf_counter()-t;del u,logits,synth
+            if args.lifecycle=="staged":sessions.close(UNIT)
+            if len(ids)<(1 if finished else 50):continue
+            if np.any(ids<0) or np.any(ids>=10000):raise ValueError("Invalid acoustic unit")
+            v=sessions.open(VOC);t=time.perf_counter()
+            audio=v.run(["waveform"],{"units":ids[None,:]})[0].reshape(-1)
+            finite(audio)
+            if not len(audio):raise ValueError("Empty vocoder output")
+            stage["vocoder"]+=time.perf_counter()-t;del v
+            if args.lifecycle=="staged":sessions.close(VOC)
+            unit_count+=len(ids);waves.append(audio)
+            if first is None:first={"processing_seconds":time.perf_counter()-begin,"source_seconds":consumed/RATE,"before_eof":not finished}
+            duration_start=len(dur) if finished else max(0,len(dur)-1)
+        compute=time.perf_counter()-begin
+    finally:
+        t=time.perf_counter();sessions.close_all();close=time.perf_counter()-t
+    audio=np.concatenate(waves) if waves else np.empty(0,np.float32)
+    h=token_hash(tokens)
+    success=bool(final_eos and len(audio)>0 and np.sqrt(np.mean(audio**2))>1e-5)
+    result={"status":"PASS" if success else "FAIL","scope":"offline WAV benchmark; prefix replay is not real microphone streaming",
+        "architecture":platform.machine(),"platform":platform.platform(),"ort":ort.__version__,"available_providers":ort.get_available_providers(),
+        "requested_provider":args.provider,"coreml_compute_units":args.compute_units,"registered_providers":sessions.placement,
+        "provider_note":"Registered EPs do not establish actual placement; trace shows ORT EP assignment, not internal Core ML ANE/GPU placement.",
+        "lifecycle":args.lifecycle,"threads":args.threads,"quiet":args.quiet,"trace":args.trace,
+        "model_manifest_sha256":model_hash,"pcm_sha256":pcm_hash,"input_seconds":duration,"output_seconds":len(audio)/RATE,
+        "target_tokens":len(tokens)-prefix_count,"token_sha256":h,"token_ids":tokens,"final_eos":final_eos,
+        "reference_token_match":h==REFERENCE_TOKENS if pcm_hash==REFERENCE_PCM and args.schedule==0 else None,
+        "acoustic_units":unit_count,"waveform_samples":len(audio),"waveform_rms":float(np.sqrt(np.mean(audio**2))) if len(audio) else 0.,
+        "schedule_frames":args.schedule,"first_audio":first,"verify_seconds":verify_seconds,"initial_load_seconds":initial_load,
+        "initial_load_by_model":sessions.load_log,"processing_seconds":compute,"processing_rtf":compute/duration,"final_close_seconds":close,
+        "peak_process_rss_mib":rss_peak(),"stage_seconds":stage,"encoder_calls":encoder_calls,"decoder_calls":decoder_calls,
+        "decoder_decisions":decisions,"ort_provider_events":sessions.profiles}
+    if len(audio):
+        np.save(out/"waveform.npy",audio)
+        with wave.open(str(out/"translation.wav"),"wb") as f:
+            f.setnchannels(1);f.setsampwidth(2);f.setframerate(RATE)
+            f.writeframes((np.clip(audio,-1,1)*32767).astype("<i2").tobytes())
+    (out/"report.json").write_text(json.dumps(result,indent=2)+"\n")
+    emit(json.dumps(result,indent=2))
+    return 0 if success else 1
+
+def parser():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--model");p.add_argument("--wav");p.add_argument("--output")
+    p.add_argument("--schedule",type=int,choices=(0,64,256),default=0)
+    p.add_argument("--provider",choices=("cpu","coreml-encoder"),default="cpu")
+    p.add_argument("--compute-units",choices=("ALL","CPUAndGPU","CPUAndNeuralEngine"),default="ALL")
+    p.add_argument("--lifecycle",choices=("persistent","staged"),default="persistent")
+    p.add_argument("--threads",type=int,choices=range(1,9),default=4)
+    p.add_argument("--trace",action="store_true");p.add_argument("--quiet",action="store_true")
+    p.add_argument("--self-test",action="store_true")
+    return p
+
+def main():
+    p=parser();a=p.parse_args()
+    if a.self_test:
+        assert platform.machine() in ("arm64","aarch64","x86_64","AMD64")
+        assert filterbank(np.zeros(213440,np.int16)).shape==(1332,80)
+        assert list(schedule(213440,0))==[(213440,1332,True)]
+        assert "CPUExecutionProvider" in ort.get_available_providers()
+        emit(json.dumps({"architecture":platform.machine(),"ort":ort.__version__,"providers":ort.get_available_providers()}))
+        return 0
+    if not all((a.model,a.wav,a.output)):p.error("--model, --wav and --output are required")
+    return run(a)
+
+if __name__=="__main__":
+    sys.exit(main())
