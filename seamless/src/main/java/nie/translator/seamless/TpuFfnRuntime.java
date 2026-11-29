@@ -13,6 +13,7 @@ final class TpuFfnRuntime {
     private static Context context;
     private static final String GRAPH="decoder-tpu-ffn.onnx", META="decoder-tpu-ffn.json";
     private static boolean loaded;
+    private static final long SYSTEM_RESERVE_BYTES=1024L*1024*1024;
     private static long minAvailableBytes=Long.MAX_VALUE;
     static void resetMemorySamples(){minAvailableBytes=Long.MAX_VALUE;sampleMemory("initial",false);}
     static String memoryReport(){return "Minimum sampled ActivityManager available MiB="+
@@ -26,8 +27,10 @@ final class TpuFfnRuntime {
         manager.getMemoryInfo(memory);
         minAvailableBytes=Math.min(minAvailableBytes,memory.availMem);
         android.util.Log.i("SeamlessTPU","Memory "+stage+": available="+(memory.availMem>>20)+" MiB, lowMemory="+memory.lowMemory);
-        if(guard&&(memory.lowMemory||memory.availMem<Math.max(2L*1024*1024*1024,memory.threshold)))
-            throw new IllegalStateException("TPU memory guard: "+stage+" has "+(memory.availMem>>20)+" MiB available; stopping to protect system");
+        // Permit a ~4 GiB app working set when the OS has adequate headroom.
+        // Respect the device's own low-memory threshold even if it exceeds 1 GiB.
+        if(guard&&(memory.lowMemory||memory.availMem<Math.max(SYSTEM_RESERVE_BYTES,memory.threshold)))
+            throw new IllegalStateException("TPU memory guard: "+stage+" has "+(memory.availMem>>20)+" MiB available; required reserve="+(Math.max(SYSTEM_RESERVE_BYTES,memory.threshold)>>20)+" MiB; stopping to protect system");
     }
     static void configure(Context c){context=c.getApplicationContext();}
     static boolean available(){

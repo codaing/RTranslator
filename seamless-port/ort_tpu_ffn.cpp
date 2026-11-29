@@ -20,7 +20,7 @@ using Clock=std::chrono::steady_clock;
 template<class T,void(*Free)(T*)>using Ptr=std::unique_ptr<T,decltype(Free)>;
 static std::atomic<long long> compiled{0},calls{0},rows{0},compile_us{0},execute_us{0};
 static std::atomic<long long> slots{0},min_available_kib{std::numeric_limits<long long>::max()};
-static constexpr long long kMinAvailableKiB=2LL*1024*1024;
+static constexpr long long kMinAvailableKiB=1LL*1024*1024; // system reserve, not an app RSS/PSS cap
 static long long guardMemory(const char* stage){
     std::ifstream f("/proc/meminfo");
     std::string line;
@@ -35,7 +35,7 @@ static long long guardMemory(const char* stage){
     auto prev=min_available_kib.load();
     while(available<prev&&!min_available_kib.compare_exchange_weak(prev,available)){}
     if(available<kMinAvailableKiB)
-        throw std::runtime_error(std::string("TPU memory guard: ")+stage+" available KiB="+std::to_string(available)+" below 2 GiB; aborting");
+        throw std::runtime_error(std::string("TPU memory guard: ")+stage+" available KiB="+std::to_string(available)+" below 1 GiB system reserve; aborting");
     return available;
 }
 static void ck(int r,const char* stage){if(r)throw std::runtime_error(std::string(stage)+" NNAPI="+std::to_string(r));}
