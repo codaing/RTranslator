@@ -133,3 +133,17 @@ Same-run EOF-only real-speech comparison on ARM64, ONNX Runtime 1.30.0, 4 intra-
 - Exact token parity FAILED; output duration differed (10.3 s vs 10.4 s). Waveform parity therefore not established.
 
 Reject the fused kernel and do not package or promote it. The lower decoder-load RSS supports testing the existing CPU low-memory session option, which disables decoder/source-projection prepacking, CPU arena allocation and memory-pattern optimization. This is an allocator/residency experiment only; expect possible throughput regression and measure it on the Pixel 9a. The CPU low-memory option is already present in the v0.14 benchmark APK. Next physical test: same WAV, EOF-only schedule, CPU low-memory selected, quiet CPU unchecked, provider tracing unchecked. Record full report, especially available RAM after compute, peak PSS and processing RTF. No new model add-on is required.
+
+
+## Pixel 9a CPU A/B and targeted synthesis follow-up (2026-11-29)
+
+User supplied two same-input EOF-only runs with provider profiling off, 4/4/4/4 threads, quiet CPU off, projected model manifest `155a98d195871cb43d7b4e025033948037c390bec8e6338617ec83c90c015107`, PCM hash `c97190975ee8d73932af558bbcaf7e827dcbca39cf65acbb295a06993eef26c8`, and exact token hash `f73e7b07c17786a921f097ddbab2fd8afdb15ce8156bfdb60160544882cd4aba`.
+
+| Profile | Processing | RTF | Peak PSS | Available RAM after compute | Encoder | Decoder prefill | Decoder steps | Units | Vocoder |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Normal CPU | 20.146 s | 1.510 | 3571 MiB | 230 MiB | 8.426 s | 1.190 s | 5.699 s | 2.642 s | 1.254 s |
+| CPU low memory (no decoder prepacking) | 17.163 s | 1.286 | 3571 MiB | 323 MiB | 4.183 s | 0.592 s | 7.836 s | 2.334 s | 1.021 s |
+
+Both reached EOS, produced 44 tokens and 111040 waveform samples (6.94 s), and had identical token hash and RMS 0.083354. Low-memory did not reduce sampled peak PSS in this pair. Its apparent 14.8% RTF improvement is not causally established: CPU frequencies and pre-run available RAM differed, and stage changes were mixed (encoder/prefill improved while decoder token steps slowed). Treat 1.286 as one observed run, not a validated low-memory speedup. Do not request another CPU A/B solely to repeat this comparison.
+
+Next physical diagnostic: NNAPI relaxed FP16 synthesis placement. The benchmark trace is now targeted to `units.onnx` and `vocoder.onnx` for `NNAPI_RELAXED_SYNTHESIS`; encoder and autoregressive decoder remain unprofiled. The report's NNAPIExecutionProvider node events establish ORT provider assignment only; they do not prove the NNAPI driver selected the Edge TPU rather than another non-CPU accelerator. ORT CPU fallback remains allowed. Because only two single-call synthesis graphs are traced, overhead is narrower than the prior all-graph/decoder trace, but do not treat the profiled RTF as an unprofiled speed result. Require exact token hash, EOS, waveform sample count and acceptable waveform RMS before considering an unprofiled speed run. Base model only; no encoder add-on.
