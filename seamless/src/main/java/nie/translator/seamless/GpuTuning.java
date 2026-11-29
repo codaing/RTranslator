@@ -11,6 +11,8 @@ import java.nio.ByteOrder;
 /** Opt-in offline diagnostics only. CPU fallback is permitted for mixed real graphs. */
 enum GpuTuning {
     CPU(0,"CPU only (reference)"),
+    CPU_LOW_MEMORY(0,"CPU low memory: no decoder weight prepacking"),
+    CPU_STAGED(0,"CPU staged memory: EOF only"),
     DECODER(2,"WebGPU decoder + source projections"),
     ENCODER(1,"WebGPU encoder"),
     ACOUSTIC(4,"WebGPU UnitY2"),
@@ -45,6 +47,7 @@ enum GpuTuning {
     }
     void requireAvailable(){
         if(this==DIRECT_TPU_FFN){TpuFfnRuntime.requireAvailable();return;}
+        if(this==CPU_LOW_MEMORY||this==CPU_STAGED)return;
         if(isNnapi()){
             if(!OrtEnvironment.getAvailableProviders().toString().contains("NNAPI"))
                 throw new IllegalStateException("NNAPI is not available in this Android runtime");

@@ -41,7 +41,7 @@ public final class MainActivity extends Activity {
     private CheckBox quietCpu;
     private Spinner hardware;
     private CheckBox traceProviders;
-    private GpuTuning[] HARDWARE={GpuTuning.CPU,GpuTuning.NNAPI_ALL,GpuTuning.NNAPI_ENCODER,GpuTuning.NNAPI_DECODER,GpuTuning.NNAPI_SYNTHESIS,
+    private GpuTuning[] HARDWARE={GpuTuning.CPU,GpuTuning.CPU_LOW_MEMORY,GpuTuning.CPU_STAGED,GpuTuning.NNAPI_ALL,GpuTuning.NNAPI_ENCODER,GpuTuning.NNAPI_DECODER,GpuTuning.NNAPI_SYNTHESIS,
             GpuTuning.NNAPI_RELAXED_DECODER,GpuTuning.NNAPI_RELAXED_ENCODER,
             GpuTuning.NNAPI_RELAXED_SYNTHESIS,GpuTuning.NNAPI_RELAXED_ALL};
 

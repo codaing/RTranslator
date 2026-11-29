@@ -14,7 +14,11 @@ final class StreamingEngine implements AutoCloseable {
     private EnglishUnitVocoder vocoder;
     private final TokenMetadata tokens;
     private DecoderCache.Layout cacheLayout;
-    String decoderMode(){return projection!=null?"incremental-fp16-source-projections":cacheLayout==null?"full-prefix-int8":"incremental-fp16-kv-cache";}
+    String decoderMode(){return projectedModel?"incremental-fp16-source-projections":cacheLayout==null?"full-prefix-int8":"incremental-fp16-kv-cache";}
+    private final boolean projectedModel,staged,lowMemory;
+    private final File modelDir;
+    private long stagedLoadNanos,stagedCloseNanos;
+    private final StringBuilder lifecycle=new StringBuilder();
     private final StreamingFbank fbank=new StreamingFbank();
     private final List<float[]> frames=new ArrayList<>();
     private final List<Long> accepted=new ArrayList<>();
@@ -28,7 +32,12 @@ final class StreamingEngine implements AutoCloseable {
     private final ProviderProfile providerProfile;
     String providerReport(){
         String report=providerProfile==null?"Provider tracing: off":providerProfile.finish();
-        return gpu==GpuTuning.DIRECT_TPU_FFN?report+"\n"+TpuFfnRuntime.report():report;
+        if(gpu==GpuTuning.DIRECT_TPU_FFN)return report+"\n"+TpuFfnRuntime.report();
+        if(staged||lowMemory)report+="\n"+TpuFfnRuntime.memoryReport();
+        if(staged)report+="\nStaged session lifecycle (included in processing RTF): load "+
+            String.format(Locale.US,"%.3f s | release %.3f s",stagedLoadNanos/1e9,stagedCloseNanos/1e9)+
+            "\n"+lifecycle;
+        return report;
     }
     private OrtSession.SessionOptions tpuOptions;
     private boolean finalEos;
@@ -59,6 +68,11 @@ final class StreamingEngine implements AutoCloseable {
         if(updateFrames<0)throw new IllegalArgumentException("negative update interval");
         this.updateFrames=updateFrames;
         this.adaptive=adaptive;this.quietCpu=quietCpu;this.gpu=Objects.requireNonNull(gpu);
+        modelDir=dir;projectedModel=ModelPack.projected(dir);
+        staged=gpu==GpuTuning.CPU_STAGED;lowMemory=gpu==GpuTuning.CPU_LOW_MEMORY;
+        if(staged&&(updateFrames!=0||adaptive||!projectedModel||profile!=null))
+            throw new IllegalArgumentException("Staged memory requires EOF-only, projected model and provider tracing off");
+        if(staged||lowMemory)TpuFfnRuntime.resetMemorySamples();
         if(gpu!=GpuTuning.CPU&&(xnnpackFp32Stages||nnapiEncoder))
             throw new IllegalArgumentException("Disable XNNPACK and NNAPI for WebGPU comparisons");
         gpu.requireAvailable();
@@ -74,6 +88,11 @@ final class StreamingEngine implements AutoCloseable {
         try{
             encoder=open(dir,"encoder.int8.onnx");
             tpuMemory("after encoder load");
+            if(staged){
+                // Only the encoder is resident at initialization.
+                cacheLayout=new DecoderCache.Layout(dir);
+                return;
+            }
             if(ModelPack.incremental(dir)){
                 cacheLayout=new DecoderCache.Layout(dir);
                 if(ModelPack.projected(dir)){
@@ -92,6 +111,7 @@ final class StreamingEngine implements AutoCloseable {
     }
     private void tpuMemory(String stage){
         if(gpu==GpuTuning.DIRECT_TPU_FFN)TpuFfnRuntime.checkMemory(stage);
+        else if(staged||lowMemory)TpuFfnRuntime.sampleMemory(stage,false);
     }
     private OrtSession open(File dir,String name)throws Exception{
         tpuMemory("before "+name);
@@ -106,7 +126,8 @@ final class StreamingEngine implements AutoCloseable {
         }
         try(OrtSession.SessionOptions o=new OrtSession.SessionOptions()){
             o.setIntraOpNumThreads(4);o.setInterOpNumThreads(1);
-            if(name.equals("decoder.int8.onnx")){
+            if(name.equals("decoder.int8.onnx")||(lowMemory&&
+                    (name.equals(DecoderCache.GRAPH)||name.equals(DecoderCache.STEP)||name.equals(DecoderCache.SOURCE)))){
                 // Match the validated native INT8 host session; avoid a second
                 // packed-weight copy and allocator high-water retention.
                 o.setCPUArenaAllocator(false);
@@ -136,6 +157,21 @@ final class StreamingEngine implements AutoCloseable {
             android.util.Log.i("SeamlessModels","loaded "+name+" in "+(android.os.SystemClock.elapsedRealtime()-start)+" ms, PSS="+android.os.Debug.getPss()+" KiB");
             return session;
         }
+    }
+    private OrtSession stagedOpen(String name)throws Exception{
+        long t=System.nanoTime();
+        OrtSession session=open(modelDir,name);
+        stagedLoadNanos+=System.nanoTime()-t;
+        lifecycle.append("Loaded ").append(name).append("\n");
+        return session;
+    }
+    private void stagedRelease(String name,AutoCloseable session)throws Exception{
+        if(session==null)return;
+        long t=System.nanoTime();
+        session.close();
+        stagedCloseNanos+=System.nanoTime()-t;
+        lifecycle.append("Released ").append(name).append("\n");
+        tpuMemory("released "+name);
     }
     private long[] prefix(boolean comma){
         long[] t=new long[accepted.size()+(comma?1:0)];
@@ -190,6 +226,16 @@ final class StreamingEngine implements AutoCloseable {
             OrtSession.Result r=encoder.run(Collections.singletonMap("fbank",x))){
             encoded=(float[][][])value(r,"encoded");
         }finally{stats.add(StageStats.ENCODER,encoderStart,count);}
+        if(staged){
+            // Encoder result is already copied into Java; no native tensor
+            // from the encoder remains live.
+            stagedRelease("encoder",encoder);encoder=null;
+            projection=stagedOpen(DecoderCache.SOURCE);
+            decoder=stagedOpen(DecoderCache.STEP);
+            cacheLayout.check(decoder,projection);
+            tpuMemory("decoder and projection resident");
+        }
+        float[][][] stagedFeatures=null;
         int oldSize=accepted.size();
         boolean eos=false;float eosProbability=0;
         // Cache is valid only for this encoder output. Native result tensors
@@ -212,24 +258,44 @@ final class StreamingEngine implements AutoCloseable {
         if(finished)finalEos=eos;
         boolean rollover=!finished&&boundary.candidate(adaptive,count,targetTokens(),eos,eosProbability);
         if(targetTokens()<2||(!finished&&!rollover&&oldSize==accepted.size()))return;
-        boolean flushed=synthesize(encoded,cache,finished||rollover,sink);
-        // This is an experimental EOS + quiet boundary heuristic, not proof
-        // of source coverage. Reset only after successful output handoff.
-        if(rollover&&flushed){
-            frames.subList(0,count).clear(); // keep any unencoded odd frame
-            accepted.clear();for(long x:tokens.prefix)accepted.add(x);
-            durationStart=0;lastFrameCount=0;boundary.reset();rollovers++;
+        if(staged){
+            // Materialize decoder features, then release native cache and
+            // projection results before closing their owning sessions.
+            if(tokens.map(prefix(true)).chars.length>0)stagedFeatures=synthesisFeatures(encoded,cache);
+        }else{
+            boolean flushed=synthesize(encoded,cache,finished||rollover,sink);
+            // Original streaming policy unchanged.
+            if(rollover&&flushed){
+                frames.subList(0,count).clear();
+                accepted.clear();for(long x:tokens.prefix)accepted.add(x);
+                durationStart=0;lastFrameCount=0;boundary.reset();rollovers++;
+            }
         }
+        }
+        if(staged){
+            stagedRelease("decoder",decoder);decoder=null;
+            stagedRelease("source projections",projection);projection=null;
+            if(stagedFeatures!=null){
+                units=stagedOpen("units.onnx");
+                tpuMemory("acoustic units resident");
+                render(stagedFeatures,true,sink);
+            }
         }
     }
-    private boolean synthesize(float[][][] encoded,DecoderCache cache,boolean flush,Sink sink)throws Exception{
+    private float[][][] synthesisFeatures(float[][][] encoded,DecoderCache cache)throws Exception{
         long[] t=prefix(true);
-        TokenMetadata.Mapping m=tokens.map(t);
-        if(m.chars.length==0)return false;
         float[][][] features;
         if(cache!=null){cachedStep(cache,new long[]{tokens.comma},StageStats.COMMA);features=cache.allFeatures();}
         else features=predict(t,encoded,StageStats.COMMA).features;
         if(features[0].length!=t.length)throw new IllegalStateException("decoder feature alignment");
+        return features;
+    }
+    private boolean synthesize(float[][][] encoded,DecoderCache cache,boolean flush,Sink sink)throws Exception{
+        if(tokens.map(prefix(true)).chars.length==0)return false;
+        return render(synthesisFeatures(encoded,cache),flush,sink);
+    }
+    private boolean render(float[][][] features,boolean flush,Sink sink)throws Exception{
+        TokenMetadata.Mapping m=tokens.map(prefix(true));
         long unitStart=System.nanoTime();
         long[] u;
         int nextDuration;
@@ -243,10 +309,21 @@ final class StreamingEngine implements AutoCloseable {
             u=StreamingPolicy.units(((float[][][])value(r,"logits"))[0],d,durationStart);
             nextDuration=flush?d.length:Math.max(0,d.length-1);
         }finally{stats.add(StageStats.UNITS,unitStart,m.chars.length);}
+        if(staged){
+            // Unit IDs are Java-owned; release UnitY2 before vocoder load.
+            stagedRelease("units",units);units=null;
+            tpuMemory("before vocoder load");
+            long t=System.nanoTime();
+            vocoder=new EnglishUnitVocoder(new File(modelDir,"vocoder.onnx").getAbsolutePath(),quietCpu,gpu,null);
+            stagedLoadNanos+=System.nanoTime()-t;
+            lifecycle.append("Loaded vocoder\n");
+            tpuMemory("vocoder resident");
+        }
         long vocoderStart=System.nanoTime();
         float[] waveform;
         try{waveform=vocoder.decode(u);}finally{stats.add(StageStats.VOCODER,vocoderStart,u.length);}
         if(waveform.length==0)throw new IllegalStateException("empty synthesized output");
+        if(staged){stagedRelease("vocoder",vocoder);vocoder=null;}
         sink.audio(waveform);
         durationStart=nextDuration;
         return true;

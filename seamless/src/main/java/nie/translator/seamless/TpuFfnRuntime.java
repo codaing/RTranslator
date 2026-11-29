@@ -14,14 +14,19 @@ final class TpuFfnRuntime {
     private static final String GRAPH="decoder-tpu-ffn.onnx", META="decoder-tpu-ffn.json";
     private static boolean loaded;
     private static long minAvailableBytes=Long.MAX_VALUE;
-    static void checkMemory(String stage){
+    static void resetMemorySamples(){minAvailableBytes=Long.MAX_VALUE;sampleMemory("initial",false);}
+    static String memoryReport(){return "Minimum sampled ActivityManager available MiB="+
+            (minAvailableBytes==Long.MAX_VALUE?"unavailable":Long.toString(minAvailableBytes>>20));}
+    static void checkMemory(String stage){sampleMemory(stage,true);}
+    static void sampleMemory(String stage,boolean guard){
+        if(context==null){if(guard)throw new IllegalStateException("Memory guard unavailable");return;}
         ActivityManager manager=(ActivityManager)context.getSystemService(Context.ACTIVITY_SERVICE);
-        if(manager==null)throw new IllegalStateException("TPU memory guard unavailable");
+        if(manager==null){if(guard)throw new IllegalStateException("TPU memory guard unavailable");return;}
         ActivityManager.MemoryInfo memory=new ActivityManager.MemoryInfo();
         manager.getMemoryInfo(memory);
         minAvailableBytes=Math.min(minAvailableBytes,memory.availMem);
         android.util.Log.i("SeamlessTPU","Memory "+stage+": available="+(memory.availMem>>20)+" MiB, lowMemory="+memory.lowMemory);
-        if(memory.lowMemory||memory.availMem<Math.max(2L*1024*1024*1024,memory.threshold))
+        if(guard&&(memory.lowMemory||memory.availMem<Math.max(2L*1024*1024*1024,memory.threshold)))
             throw new IllegalStateException("TPU memory guard: "+stage+" has "+(memory.availMem>>20)+" MiB available; stopping to protect system");
     }
     static void configure(Context c){context=c.getApplicationContext();}
