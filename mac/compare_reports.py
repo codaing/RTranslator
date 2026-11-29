@@ -20,9 +20,14 @@ def main():
     candidate_dir,candidate=load(a.candidate)
     assert cpu["status"]=="PASS" and candidate["status"]=="PASS","both complete translations must pass"
     assert cpu["requested_provider"]=="cpu","reference report is not CPU"
-    assert candidate["requested_provider"]=="coreml-synthesis","candidate is not Core ML synthesis"
+    expected_targets={
+        "coreml-decoder":["decoder.cached-step.onnx"],
+        "coreml-synthesis":["units.onnx","vocoder.onnx"]
+    }
+    profile=candidate["requested_provider"]
+    assert profile in expected_targets,f"unsupported Core ML candidate profile: {profile}"
     targets=candidate["coreml_target_models"]
-    assert targets==["units.onnx","vocoder.onnx"],f"unexpected Core ML targets: {targets}"
+    assert targets==expected_targets[profile],f"unexpected Core ML targets: {targets}"
     for key in ("model_manifest_sha256","pcm_sha256","input_seconds"):
         assert cpu[key]==candidate[key],f"mismatched {key}"
     for key in ("token_ids","token_sha256","final_eos","acoustic_units","unit_sha256","waveform_samples"):

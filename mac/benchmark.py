@@ -140,8 +140,12 @@ def count_provider_nodes(profiles, model, provider):
 def coreml_targets(provider):
     if provider=="cpu":return ()
     if provider=="coreml-encoder":return (ENC,)
+    if provider=="coreml-decoder":return (DEC,)
     if provider=="coreml-synthesis":return (UNIT,VOC)
     raise ValueError("unknown Core ML target profile")
+
+def trace_limit_reached(calls,limit):
+    return limit>0 and calls>=limit
 
 def parse_trace_models(value):
     if not value:return ()
@@ -154,9 +158,11 @@ class Sessions:
     def __init__(self, directory, args, output, stage):
         self.directory=directory;self.args=args;self.output=output;self.stage=stage
         self.loaded={}; self.placement={}; self.provider_options={}; self.profiles={}; self.load_log={}
-        self.coreml_errors={}
+        self.coreml_errors={}; self.trace_calls={}; self.trace_finished=set()
         self.coreml_target_models=coreml_targets(args.provider)
         if args.trace_models and not args.trace:raise ValueError("--trace-models requires --trace")
+        if args.trace_first_calls<0 or (args.trace_first_calls and not args.trace):
+            raise ValueError("--trace-first-calls requires --trace and a nonnegative count")
         self.trace_models=set(args.trace_models or (GRAPHS if args.trace else ()))
         self.thread_pool_mode="per-session"
         if args.lifecycle=="persistent":
@@ -212,28 +218,38 @@ class Sessions:
         self.load_log[name]=elapsed
         emit(f"Loaded {name}: {elapsed:.3f}s; peak RSS {rss_peak():.0f} MiB; {s.get_providers()}")
         return s
+    def finish_trace(self,name):
+        if name not in self.trace_models or name in self.trace_finished:return
+        s=self.loaded.get(name)
+        if s is None:return
+        path=Path(s.end_profiling())
+        events=json.loads(path.read_text()); counts={}
+        for e in events:
+            if e.get("cat")!="Node" or not e.get("name","").endswith("_kernel_time"):continue
+            a=e.get("args",{}); key=a.get("provider","unknown")+"/"+a.get("op_name","unknown")
+            row=counts.setdefault(key,[0,0]);row[0]+=1;row[1]+=e.get("dur",0)
+        self.profiles[name]=counts
+        self.trace_finished.add(name)
+        del events
+        # Keep the raw trace on disk for detailed inspection.
+    def after_run(self,name):
+        if name not in self.trace_models or name in self.trace_finished:return
+        self.trace_calls[name]=self.trace_calls.get(name,0)+1
+        if trace_limit_reached(self.trace_calls[name],self.args.trace_first_calls):
+            self.finish_trace(name)
     def close(self,name):
         if name not in self.loaded:return
         t=time.perf_counter()
+        if name in self.trace_models:self.finish_trace(name)
         s=self.loaded.pop(name)
-        if name in self.trace_models:
-            path=Path(s.end_profiling())
-            events=json.loads(path.read_text()); counts={}
-            for e in events:
-                if e.get("cat")!="Node" or not e.get("name","").endswith("_kernel_time"):continue
-                a=e.get("args",{}); key=a.get("provider","unknown")+"/"+a.get("op_name","unknown")
-                row=counts.setdefault(key,[0,0]);row[0]+=1;row[1]+=e.get("dur",0)
-            self.profiles[name]=counts
-            del events
-            # Keep the raw trace on disk for detailed inspection.
         del s
         self.stage["session_release"]+=time.perf_counter()-t
     def close_all(self):
         for name in list(self.loaded):self.close(name)
 
 class Decoder:
-    def __init__(self,s,meta,encoded,projected):
-        self.s=s;self.meta=meta;self.encoded=encoded;self.projected=projected
+    def __init__(self,s,meta,encoded,projected,after_run=None):
+        self.s=s;self.meta=meta;self.encoded=encoded;self.projected=projected;self.after_run=after_run
         self.inputs={x.name for x in s.get_inputs()}
         self.caches=[np.empty((1,int(meta["heads"]),0,int(meta["head_dim"])),np.float32)
                      for _ in meta["past_names"]]
@@ -244,6 +260,7 @@ class Decoder:
         feeds.update(zip(self.meta["past_names"],self.caches));feeds.update(self.projected)
         if not self.inputs.issubset(feeds):raise ValueError("Decoder input interface mismatch")
         values=self.s.run(self.meta["output_names"],{k:v for k,v in feeds.items() if k in self.inputs})
+        if self.after_run:self.after_run()
         logits,features,choose=values[:3];self.caches=values[3:]
         finite(logits,features,choose)
         p=float(np.min(choose[...,-1,-1]))
@@ -294,15 +311,17 @@ def run(args):
             emit(f"Source {consumed/RATE:.2f}/{duration:.2f}s, EOF={finished}")
             e=sessions.open(ENC);t=time.perf_counter()
             encoded=e.run(["encoded"],{"fbank":features[None,:count,:]})[0]
+            sessions.after_run(ENC)
             finite(encoded);stage["encoder"]+=time.perf_counter()-t;encoder_calls+=1
             del e
             if args.lifecycle=="staged":sessions.close(ENC)
             p=sessions.open(PROJ);t=time.perf_counter()
             names=[o.name for o in p.get_outputs()]
             projected=dict(zip(names,p.run(names,{"encoded":encoded})))
+            sessions.after_run(PROJ)
             stage["source_projections"]+=time.perf_counter()-t;del p
             if args.lifecycle=="staged":sessions.close(PROJ)
-            d=Decoder(sessions.open(DEC),dm,encoded,projected)
+            d=Decoder(sessions.open(DEC),dm,encoded,projected,after_run=lambda:sessions.after_run(DEC))
             old=len(tokens);t=time.perf_counter()
             tok,prob=d.step(tokens,0);stage["decoder_prefill"]+=time.perf_counter()-t;decoder_calls+=1
             decisions.append({"source_samples":consumed,"finished":finished,"prefix_tokens":old,"token":tok,"p_choose":prob})
@@ -325,6 +344,7 @@ def run(args):
             if synth is None:continue
             u=sessions.open(UNIT);t=time.perf_counter()
             logits,durations=u.run(["logits","durations"],{"features":synth,"chars":chars,"char_lens":lengths})
+            sessions.after_run(UNIT)
             finite(logits,durations);dur=durations[0]
             if duration_start>len(dur) or np.any(dur<0) or int(dur.sum())!=logits.shape[1]:
                 raise ValueError("Invalid unit duration context")
@@ -337,6 +357,7 @@ def run(args):
             unit_ids.extend(int(x) for x in ids)
             v=sessions.open(VOC);t=time.perf_counter()
             audio=v.run(["waveform"],{"units":ids[None,:]})[0].reshape(-1)
+            sessions.after_run(VOC)
             finite(audio)
             if not len(audio):raise ValueError("Empty vocoder output")
             stage["vocoder"]+=time.perf_counter()-t;del v
@@ -369,6 +390,7 @@ def run(args):
         "provider_note":"Node events establish ORT EP assignment only; they do not reveal whether Core ML internally used CPU, GPU or Neural Engine.",
         "lifecycle":args.lifecycle,"threads":args.threads,"quiet":args.quiet,"thread_pool_mode":sessions.thread_pool_mode,
         "trace":bool(sessions.trace_models),"trace_models":sorted(sessions.trace_models),
+        "trace_first_calls":args.trace_first_calls,
         "model_manifest_sha256":model_hash,"pcm_sha256":pcm_hash,"input_seconds":duration,"output_seconds":len(audio)/RATE,
         "target_tokens":len(tokens)-prefix_count,"token_sha256":h,"token_ids":tokens,"final_eos":final_eos,
         "reference_token_match":h==REFERENCE_TOKENS if pcm_hash==REFERENCE_PCM and args.schedule==0 else None,
@@ -391,11 +413,12 @@ def parser():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model");p.add_argument("--wav");p.add_argument("--output")
     p.add_argument("--schedule",type=int,choices=(0,64,256),default=0)
-    p.add_argument("--provider",choices=("cpu","coreml-encoder","coreml-synthesis"),default="cpu")
+    p.add_argument("--provider",choices=("cpu","coreml-encoder","coreml-decoder","coreml-synthesis"),default="cpu")
     p.add_argument("--compute-units",choices=("ALL","CPUAndGPU","CPUAndNeuralEngine"),default="ALL")
     p.add_argument("--lifecycle",choices=("persistent","staged"),default="persistent")
     p.add_argument("--threads",type=int,choices=range(1,9),default=4)
     p.add_argument("--trace",action="store_true");p.add_argument("--trace-models",type=parse_trace_models,default=())
+    p.add_argument("--trace-first-calls",type=int,default=0)
     p.add_argument("--quiet",action="store_true");p.add_argument("--require-coreml-placement",action="store_true")
     p.add_argument("--self-test",action="store_true")
     return p

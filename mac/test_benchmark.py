@@ -13,8 +13,14 @@ class BenchmarkTest(unittest.TestCase):
     def test_coreml_target_profiles(self):
         self.assertEqual(b.coreml_targets("cpu"),())
         self.assertEqual(b.coreml_targets("coreml-encoder"),(b.ENC,))
+        self.assertEqual(b.coreml_targets("coreml-decoder"),(b.DEC,))
         self.assertEqual(b.coreml_targets("coreml-synthesis"),(b.UNIT,b.VOC))
         with self.assertRaises(ValueError):b.coreml_targets("invalid")
+
+    def test_trace_first_call_limit(self):
+        self.assertFalse(b.trace_limit_reached(1,2))
+        self.assertTrue(b.trace_limit_reached(2,2))
+        self.assertFalse(b.trace_limit_reached(99,0))
 
     def test_trace_model_parser(self):
         self.assertEqual(b.parse_trace_models("units.onnx,vocoder.onnx"),(b.UNIT,b.VOC))
