@@ -121,3 +121,15 @@ Next experiment inspects all 24 actual encoder Shaw attention layers on adjacent
 Run 46120660224 passed, all 24 layers instrumented with encoder output parity. Old encoded-state NRMS for adjacent 64-frame updates: 192->256 0.1211; 704->768 0.1106; 1408->1472 0.0621. No exactly stable K/V/context prefix in any layer at these updates; maximum appended-key mass >0.99 in some heads/queries. Exact append-only cache is not supported by this graph evidence. Do not freeze old states. ORT profile cumulative Conv 1.118 s, DynamicQuantizeMatMul 1.058 s, LayerNormalization 0.256 s across profiled calls, not phone latency. Prioritize broad kernel/runtime improvements instead of attention-only micro-optimization.
 
 New calibrated INT8 Conv experiment preserves full-prefix encoder, existing dynamic INT8 MatMuls and all original decoder and acoustic graphs. Compare QDQ signed INT8 all Conv, QLinearConv unsigned activation/signed weight all Conv, and QLinearConv pointwise only. Per-channel signed weights, calibration on the same fixed Mandarin fixture (not held out; this only screens feasibility). Require real speech token/decision/duration parity, PCM NRMS <=2%, and >5% end-to-end gain. Native ARM64 results are not Pixel speed; do not publish models or change APK/live path. Aim for multi-fold full pipeline gain, not another isolated projection result.
+
+## Fused final vocabulary projection argmax: rejected
+
+Run 46240016685 evaluated a native ARM64 custom operator that fused the final FP16 vocabulary MatMul with argmax, using the same projected FP16 model manifest as the Pixel 9a report (`155a98d195871cb43d7b4e025033948037c390bec8e6338617ec83c90c015107`). The candidate read the original tied FP16 embedding initializer directly, removed the final-projection transpose/cast and logits output, and returned only a token ID. It did not quantize or prune weights.
+
+Same-run EOF-only real-speech comparison on ARM64, ONNX Runtime 1.30.0, 4 intra-op threads:
+- Baseline decoder 2.634 s, processing RTF 0.4521, peak RSS 4267 MiB.
+- Fused candidate decoder 3.360 s (+27.5%), processing RTF 0.5000, peak RSS 4181 MiB.
+- Decoder session-load RSS was 2637 MiB baseline versus 1995 MiB candidate (about 641 MiB lower), but peak process RSS improved by only about 86 MiB.
+- Exact token parity FAILED; output duration differed (10.3 s vs 10.4 s). Waveform parity therefore not established.
+
+Reject the fused kernel and do not package or promote it. The lower decoder-load RSS supports testing the existing CPU low-memory session option, which disables decoder/source-projection prepacking, CPU arena allocation and memory-pattern optimization. This is an allocator/residency experiment only; expect possible throughput regression and measure it on the Pixel 9a. The CPU low-memory option is already present in the v0.14 benchmark APK. Next physical test: same WAV, EOF-only schedule, CPU low-memory selected, quiet CPU unchecked, provider tracing unchecked. Record full report, especially available RAM after compute, peak PSS and processing RTF. No new model add-on is required.
