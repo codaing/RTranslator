@@ -41,6 +41,7 @@ jobs:
           test -n "$INNER"
           mkdir -p baseline candidate
           unzip -q "$INNER" -d baseline
+          rm -rf base-artifact
           cp -al baseline/. candidate/
           rm -f baseline/speech-smoke.json candidate/speech-smoke.json
       - name: Build ARM64 ORT custom operator
