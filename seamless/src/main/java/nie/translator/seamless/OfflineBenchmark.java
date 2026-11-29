@@ -51,6 +51,8 @@ final class OfflineBenchmark {
         String modelHash = sha256File(new File(dir, "sha256.json"));
         status.report("Benchmark: loading real model sessions…");
 
+        String conditionsBeforeLoad=DeviceDiagnostics.snapshot("before model load");
+        long processCpuStart=android.os.Process.getElapsedCpuTime();
         long loadStart = SystemClock.elapsedRealtime();
         long loadMs;
         long computeStartMs;
@@ -67,6 +69,8 @@ final class OfflineBenchmark {
         String decoderMode, stageReport, tokenFingerprint, providerReport;
         ProviderProfile profile=traceProviders?new ProviderProfile(dir.getParentFile()):null;
         long pushNanos = 0, pssNanos = 0;
+        long computeCpuMs=0;
+        String conditionsAfterLoad="",conditionsAfterCompute="",conditionsAfterClose="";
 
         try (StreamingEngine engine = new StreamingEngine(
                 dir, false, xnnpackFp32Stages, nnapiEncoder, quietCpu, gpu, updateFrames, profile)) {
@@ -74,6 +78,7 @@ final class OfflineBenchmark {
             peak[0] = Math.max(peak[0], Debug.getPss());
             if (cancelled.getAsBoolean()) throw new CancellationException("Cancelled after model load");
 
+            conditionsAfterLoad=DeviceDiagnostics.snapshot("after model load / before compute");
             computeStartMs = SystemClock.elapsedRealtime();
             computeStartNanos = System.nanoTime();
             StreamingEngine.Sink sink = pcm -> {
@@ -120,11 +125,14 @@ final class OfflineBenchmark {
             tokenFingerprint = engine.tokenFingerprint();
             stageReport = engine.stats.report();
             computeWallNanos = System.nanoTime() - computeStartNanos;
+            computeCpuMs=android.os.Process.getElapsedCpuTime()-processCpuStart;
+            conditionsAfterCompute=DeviceDiagnostics.snapshot("after compute / before session close");
             providerReport=engine.providerReport();
             closeStartNanos = System.nanoTime();
         }
 
         closeNanos = System.nanoTime() - closeStartNanos;
+        conditionsAfterClose=DeviceDiagnostics.snapshot("after session close");
         double duration = samples.length / 16000.0;
         double processingSeconds = pushNanos / 1e9;
         double wallSeconds = computeWallNanos / 1e9;
@@ -166,6 +174,8 @@ final class OfflineBenchmark {
                 + "\nRequested experimental providers: " + gpu
                 + "\nToken SHA-256: " + tokenFingerprint
                 + "\nPSS sampling overhead: " + String.format(Locale.US, "%.3f s", pssNanos / 1e9)
+                + "\nProcess CPU time during compute interval (includes harness sampling): " + String.format(Locale.US,"%.3f s",computeCpuMs/1000.0)
+                + "\n\nDevice conditions:\n"+conditionsBeforeLoad+"\n"+conditionsAfterLoad+"\n"+conditionsAfterCompute+"\n"+conditionsAfterClose
                 + "\n\n" + stageReport
                 + String.format(Locale.US,
                     "Engine push time: %.3f s | input items: PCM samples / feature frames / decoder tokens / characters / acoustic units.",

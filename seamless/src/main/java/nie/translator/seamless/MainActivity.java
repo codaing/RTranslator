@@ -61,6 +61,7 @@ public final class MainActivity extends Activity {
     public void onCreate(Bundle state) {
         super.onCreate(state);
         TpuFfnRuntime.configure(getApplicationContext());
+        DeviceDiagnostics.configure(getApplicationContext());
         if(TpuFfnRuntime.available()){
             HARDWARE=java.util.Arrays.copyOf(HARDWARE,HARDWARE.length+1);
             HARDWARE[HARDWARE.length-1]=GpuTuning.DIRECT_TPU_FFN;

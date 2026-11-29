@@ -6,6 +6,8 @@ on:
       - 'seamless-port/ort_tpu_ffn.cpp'
       - 'seamless-port/patch_decoder_tpu_ffn.py'
       - 'seamless/src/main/java/nie/translator/seamless/TpuFfnRuntime.java'
+      - 'seamless/src/main/java/nie/translator/seamless/OfflineBenchmark.java'
+      - 'seamless/src/main/java/nie/translator/seamless/DeviceDiagnostics.java'
       - '.github/workflows/seamless-direct-tpu-ffn-apk.yml'
   workflow_dispatch:
 permissions:
