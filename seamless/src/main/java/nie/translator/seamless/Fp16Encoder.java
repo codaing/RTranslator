@@ -18,7 +18,9 @@ final class Fp16Encoder implements AutoCloseable {
     static final int FRAMES=1332, OUTPUT_FRAMES=84, WIDTH=1024, PARTS=17;
     static final String BASE_MANIFEST="155a98d195871cb43d7b4e025033948037c390bec8e6338617ec83c90c015107";
     static final String MANIFEST="manifest.json";
-    private final List<Part> parts=new ArrayList<>();
+    private final File modelDirectory;
+    private final int threads;
+    private final JSONArray partitions;
     private final ByteBuffer input=buffer(FRAMES*80*4);
     private final StringBuilder timings=new StringBuilder();
     private static ByteBuffer buffer(int bytes){return ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder());}
@@ -150,34 +152,35 @@ final class Fp16Encoder implements AutoCloseable {
         @Override public void close(){try{interpreter.close();}finally{delegate.close();}}
     }
     Fp16Encoder(File base,int threads)throws Exception{
-        File dir=directory(base);
-        JSONArray rows=validate(dir);
-        Map<String,int[]> shapes=new HashMap<>();shapes.put("fbank",new int[]{1,FRAMES,80});
-        try{
-            for(int i=0;i<PARTS;i++)parts.add(new Part(dir,rows.getJSONObject(i),threads,shapes));
-            if(!Arrays.equals(shapes.get("encoded"),new int[]{1,OUTPUT_FRAMES,WIDTH}))
-                throw new IOException("final FP16 encoder shape mismatch");
-        }catch(Exception|Error e){close();throw e;}
+        this.modelDirectory=directory(base);
+        this.partitions=validate(modelDirectory);
+        this.threads=threads;
     }
+
     float[][][] run(List<float[]> frames,int count){
         if(count!=FRAMES)throw new IllegalArgumentException("FP16 encoder input must be 1332 frames");
         input.clear();FloatBuffer f=input.asFloatBuffer();
         for(int i=0;i<count;i++){float[] row=frames.get(i);if(row.length!=80)throw new IllegalArgumentException("filterbank width");f.put(row);}
         Map<String,ByteBuffer> values=new HashMap<>();values.put("fbank",input);
+        Map<String,int[]> shapes=new HashMap<>();shapes.put("fbank",new int[]{1,FRAMES,80});
         timings.setLength(0);
-        for(Part p:parts){
-            long start=System.nanoTime();p.run(values);
-            timings.append(String.format(Locale.US,"%s %.3f s\n",p.name,(System.nanoTime()-start)/1e9));
+        for(int i=0;i<PARTS;i++){
+            Part part=new Part(modelDirectory,partitions.getJSONObject(i),threads,shapes);
+            long start=System.nanoTime();
+            try{part.run(values);}
+            finally{part.close();}
+            timings.append(String.format(Locale.US,"%s %.3f s\\n",part.name,(System.nanoTime()-start)/1e9));
         }
-        ByteBuffer output=values.get("encoded");output.rewind();FloatBuffer y=output.asFloatBuffer();
+        if(!Arrays.equals(shapes.get("encoded"),new int[]{1,OUTPUT_FRAMES,WIDTH}))
+            throw new IllegalStateException("final FP16 encoder shape mismatch");
+        ByteBuffer output=values.get("encoded");
+        if(output==null)throw new IllegalStateException("missing final encoded activation");
+        output.rewind();FloatBuffer y=output.asFloatBuffer();
         float[][][] result=new float[1][OUTPUT_FRAMES][WIDTH];
         for(float[] row:result[0]){y.get(row);for(float v:row)if(!Float.isFinite(v))throw new IllegalStateException("nonfinite encoder output");}
         return result;
     }
-    String report(){return "Encoder: 17 persistent TFLite FP16-weight partitions; named google-edgetpu, relaxed FP16 requested, NNAPI CPU disabled. TFLite CPU fallback possible; actual delegation/native FP16 arithmetic not verified by Java API.\n"+timings;}
-    @Override public void close(){
-        RuntimeException first=null;
-        for(int i=parts.size()-1;i>=0;i--)try{parts.get(i).close();}catch(RuntimeException e){if(first==null)first=e;}
-        parts.clear();if(first!=null)throw first;
-    }
+    String report(){return "Encoder: 17 FP16-weight partitions; one TFLite interpreter/NNAPI delegate loaded at a time; named google-edgetpu, relaxed FP16 requested, NNAPI CPU disabled. TFLite CPU fallback possible; actual delegation/native FP16 arithmetic not verified by Java API.\n"+timings;}
+    @Override public void close(){}
+
 }
