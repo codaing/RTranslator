@@ -19,6 +19,40 @@ final class DeviceDiagnostics {
     private DeviceDiagnostics() {}
     static void configure(Context context) { app=context.getApplicationContext(); }
 
+    // Persist only the most recent stage so a native abort or system kill
+    // can be investigated after reopening. No RAM threshold or abort policy.
+    private static final String RUN_PREFS="fp16_run_diagnostic";
+    static void checkpoint(String phase){
+        Context c=app;if(c==null)return;
+        try{
+            ActivityManager am=(ActivityManager)c.getSystemService(Context.ACTIVITY_SERVICE);
+            ActivityManager.MemoryInfo m=new ActivityManager.MemoryInfo();
+            if(am!=null){am.getMemoryInfo(m);phase+=String.format(Locale.US," | available RAM %.0f MiB | lowMemory=%s",m.availMem/1048576.0,m.lowMemory);}
+            android.util.Log.i("SeamlessFP16Encoder",phase);
+            c.getSharedPreferences(RUN_PREFS,Context.MODE_PRIVATE).edit().putString("last_phase",phase).putLong("time",System.currentTimeMillis()).commit();
+        }catch(Exception e){android.util.Log.w("SeamlessFP16Encoder","checkpoint unavailable",e);}
+    }
+    static void completed(){
+        Context c=app;if(c!=null)c.getSharedPreferences(RUN_PREFS,Context.MODE_PRIVATE).edit().clear().apply();
+    }
+    static String interruptedRun(){
+        Context c=app;if(c==null)return "";
+        android.content.SharedPreferences p=c.getSharedPreferences(RUN_PREFS,Context.MODE_PRIVATE);
+        String last=p.getString("last_phase","");
+        if(last.isEmpty())return "";
+        String result="Previous FP16 run did not record completion. Last checkpoint: "+last;
+        if(Build.VERSION.SDK_INT>=30)try{
+            ActivityManager am=(ActivityManager)c.getSystemService(Context.ACTIVITY_SERVICE);
+            if(am!=null)for(android.app.ApplicationExitInfo e:am.getHistoricalProcessExitReasons(null,0,5)){
+                if(e.getTimestamp()>=p.getLong("time",0)&&e.getPid()!=android.os.Process.myPid()){
+                    result+="\nAndroid process exit: reason="+e.getReason()+" ("+e.getDescription()+"), PSS="+(e.getPss()/1024)+" MiB, RSS="+(e.getRss()/1024)+" MiB";
+                    break;
+                }
+            }
+        }catch(Exception ignored){}
+        return result;
+    }
+
     static String snapshot(String phase) {
         StringBuilder out=new StringBuilder(256);
         out.append(phase).append(": ");

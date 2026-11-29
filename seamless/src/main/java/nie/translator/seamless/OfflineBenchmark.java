@@ -83,6 +83,7 @@ final class OfflineBenchmark {
             Fp16Encoder.checkInput(samples.length,updateFrames,modelHash);
             if(!Fp16Encoder.present(dir))throw new IOException("Import the FP16 encoder add-on ZIP first");
         }
+        if(gpu==GpuTuning.FP16_ENCODER_CHAIN)DeviceDiagnostics.checkpoint("Preparing staged FP16 encoder run");
         status.report("Benchmark: loading real model sessions…");
 
         String conditionsBeforeLoad=DeviceDiagnostics.snapshot("before model load");
@@ -225,6 +226,7 @@ final class OfflineBenchmark {
                 + String.format(Locale.US,
                     "Engine push time: %.3f s | input items: PCM samples / feature frames / decoder tokens / characters / acoustic units.",
                     pushNanos / 1e9);
+        if(gpu==GpuTuning.FP16_ENCODER_CHAIN)DeviceDiagnostics.completed();
         return new Result(report,processingRtf,processingSeconds,tokenFingerprint,(int)generated[0],finalEos,
                 waveform.toArray(),encoderSeconds,prefillSeconds,tokenSeconds,unitsSeconds,vocoderSeconds,projectionSeconds);
     }

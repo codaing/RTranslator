@@ -197,6 +197,8 @@ public final class MainActivity extends Activity {
         setContentView(scroll);
 
         status.setText("Ready. Import the model package once, then choose a WAV file.");
+        String interrupted=DeviceDiagnostics.interruptedRun();
+        if(!interrupted.isEmpty()&&lastReport==null)lastReport=interrupted;
         reportView.setText(lastReport == null ? "No benchmark run yet." : lastReport);
         refreshUi();
     }
@@ -317,6 +319,7 @@ public final class MainActivity extends Activity {
                         wavName, updateFrames, trace);
             } catch (Exception | OutOfMemoryError e) {
                 result = "Benchmark failed or was cancelled:\n" + e;
+                if(provider==GpuTuning.FP16_ENCODER_CHAIN)result+="\n"+DeviceDiagnostics.interruptedRun();
             }
             lastReport = result;
             final String finalResult = result;

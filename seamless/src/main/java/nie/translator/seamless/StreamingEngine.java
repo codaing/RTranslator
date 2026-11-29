@@ -77,7 +77,7 @@ final class StreamingEngine implements AutoCloseable {
         this.updateFrames=updateFrames;
         this.adaptive=adaptive;this.quietCpu=quietCpu;this.gpu=Objects.requireNonNull(gpu);
         modelDir=dir;projectedModel=ModelPack.projected(dir);
-        staged=gpu==GpuTuning.CPU_STAGED;lowMemory=gpu==GpuTuning.CPU_LOW_MEMORY;
+        staged=gpu==GpuTuning.CPU_STAGED||gpu==GpuTuning.FP16_ENCODER_CHAIN;lowMemory=gpu==GpuTuning.CPU_LOW_MEMORY;
         if(staged&&(updateFrames!=0||adaptive||!projectedModel||profile!=null))
             throw new IllegalArgumentException("Staged memory requires EOF-only, projected model and provider tracing off");
         if(staged||lowMemory)TpuFfnRuntime.resetMemorySamples();
@@ -100,7 +100,7 @@ final class StreamingEngine implements AutoCloseable {
             }else encoder=open(dir,"encoder.int8.onnx");
             tpuMemory("after encoder load");
             if(staged){
-                // Only the encoder is resident at initialization.
+                // No decoder or synthesis weights overlap the encoder phase.
                 cacheLayout=new DecoderCache.Layout(dir);
                 return;
             }
@@ -171,7 +171,9 @@ final class StreamingEngine implements AutoCloseable {
     }
     private OrtSession stagedOpen(String name)throws Exception{
         long t=System.nanoTime();
+        if(fp16Encoder!=null)DeviceDiagnostics.checkpoint("Loading "+name);
         OrtSession session=open(modelDir,name);
+        if(fp16Encoder!=null)DeviceDiagnostics.checkpoint("Loaded "+name);
         stagedLoadNanos+=System.nanoTime()-t;
         lifecycle.append("Loaded ").append(name).append("\n");
         return session;
@@ -183,6 +185,7 @@ final class StreamingEngine implements AutoCloseable {
         stagedCloseNanos+=System.nanoTime()-t;
         lifecycle.append("Released ").append(name).append("\n");
         tpuMemory("released "+name);
+        if(fp16Encoder!=null)DeviceDiagnostics.checkpoint("Released "+name);
     }
     private long[] prefix(boolean comma){
         long[] t=new long[accepted.size()+(comma?1:0)];
@@ -254,12 +257,14 @@ final class StreamingEngine implements AutoCloseable {
         boolean eos=false;float eosProbability=0;
         // Cache is valid only for this encoder output. Native result tensors
         // are held until the next ORT call finishes, then closed.
+        if(fp16Encoder!=null)DeviceDiagnostics.checkpoint("Source projections and decoder prefill");
         try(OrtSession.Result projected=project(encoded);
             DecoderCache cache=cacheLayout==null?null:new DecoderCache(env,decoder,cacheLayout,encoded,projected)){
         Prediction p=cache==null?null:cachedStep(cache,prefix(false),StageStats.PREFILL);
         // EOF-only benchmark starts with no accepted tokens; allow the full
         // existing context budget, rather than silently truncating at 50.
         int stepLimit=finished&&updateFrames==0?MAX_TOKENS+1:50;
+        if(fp16Encoder!=null)DeviceDiagnostics.checkpoint("Decoder autoregressive token steps");
         for(int i=0;i<stepLimit;i++){
             if(cache==null)p=predict(prefix(false),encoded,StageStats.PREFILL);
             if(p.token==tokens.eos){eos=true;eosProbability=p.p;break;}
@@ -310,6 +315,7 @@ final class StreamingEngine implements AutoCloseable {
     }
     private boolean render(float[][][] features,boolean flush,Sink sink)throws Exception{
         TokenMetadata.Mapping m=tokens.map(prefix(true));
+        if(fp16Encoder!=null)DeviceDiagnostics.checkpoint("UnitY2 acoustic-unit inference");
         long unitStart=System.nanoTime();
         long[] u;
         int nextDuration;
@@ -328,11 +334,13 @@ final class StreamingEngine implements AutoCloseable {
             stagedRelease("units",units);units=null;
             tpuMemory("before vocoder load");
             long t=System.nanoTime();
+            if(fp16Encoder!=null)DeviceDiagnostics.checkpoint("Loading vocoder");
             vocoder=new EnglishUnitVocoder(new File(modelDir,"vocoder.onnx").getAbsolutePath(),quietCpu,gpu,null,executionProfile.vocoderThreads);
             stagedLoadNanos+=System.nanoTime()-t;
             lifecycle.append("Loaded vocoder\n");
             tpuMemory("vocoder resident");
         }
+        if(fp16Encoder!=null)DeviceDiagnostics.checkpoint("Vocoder inference");
         long vocoderStart=System.nanoTime();
         float[] waveform;
         try{waveform=vocoder.decode(u);}finally{stats.add(StageStats.VOCODER,vocoderStart,u.length);}

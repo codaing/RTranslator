@@ -12,7 +12,7 @@ import org.tensorflow.lite.nnapi.NnApiDelegate;
 
 /** Whole fixed-shape encoder, not an isolated kernel benchmark.
  * FP16 weights + relaxed FP16 NNAPI request; undelegated TFLite CPU nodes
- * are possible. Keep all interpreters resident to measure steady computation.
+ * are possible. Open and close one interpreter at a time; all lifecycle costs count.
  */
 final class Fp16Encoder implements AutoCloseable {
     static final int FRAMES=1332, OUTPUT_FRAMES=84, WIDTH=1024, PARTS=17;
@@ -165,11 +165,20 @@ final class Fp16Encoder implements AutoCloseable {
         Map<String,int[]> shapes=new HashMap<>();shapes.put("fbank",new int[]{1,FRAMES,80});
         timings.setLength(0);
         for(int i=0;i<PARTS;i++){
-            Part part=new Part(modelDirectory,partitions.getJSONObject(i),threads,shapes);
-            long start=System.nanoTime();
-            try{part.run(values);}
-            finally{part.close();}
-            timings.append(String.format(Locale.US,"%s %.3f s\\n",part.name,(System.nanoTime()-start)/1e9));
+            String name=partitions.getJSONObject(i).getString("file");
+            DeviceDiagnostics.checkpoint("Preparing encoder "+name);
+            long begin=System.nanoTime();
+            long ready,computed;
+            try(Part part=new Part(modelDirectory,partitions.getJSONObject(i),threads,shapes)){
+                ready=System.nanoTime();
+                DeviceDiagnostics.checkpoint("Executing encoder "+name);
+                part.run(values);
+                computed=System.nanoTime();
+            }
+            long closed=System.nanoTime();
+            timings.append(String.format(Locale.US,"%s: open %.3f s | run %.3f s | close %.3f s\n",
+                    name,(ready-begin)/1e9,(computed-ready)/1e9,(closed-computed)/1e9));
+            DeviceDiagnostics.checkpoint("Released encoder "+name);
         }
         if(!Arrays.equals(shapes.get("encoded"),new int[]{1,OUTPUT_FRAMES,WIDTH}))
             throw new IllegalStateException("final FP16 encoder shape mismatch");
