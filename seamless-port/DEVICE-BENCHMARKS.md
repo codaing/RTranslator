@@ -147,3 +147,26 @@ User supplied two same-input EOF-only runs with provider profiling off, 4/4/4/4 
 Both reached EOS, produced 44 tokens and 111040 waveform samples (6.94 s), and had identical token hash and RMS 0.083354. Low-memory did not reduce sampled peak PSS in this pair. Its apparent 14.8% RTF improvement is not causally established: CPU frequencies and pre-run available RAM differed, and stage changes were mixed (encoder/prefill improved while decoder token steps slowed). Treat 1.286 as one observed run, not a validated low-memory speedup. Do not request another CPU A/B solely to repeat this comparison.
 
 Next physical diagnostic: NNAPI relaxed FP16 synthesis placement. The benchmark trace is now targeted to `units.onnx` and `vocoder.onnx` for `NNAPI_RELAXED_SYNTHESIS`; encoder and autoregressive decoder remain unprofiled. The report's NNAPIExecutionProvider node events establish ORT provider assignment only; they do not prove the NNAPI driver selected the Edge TPU rather than another non-CPU accelerator. ORT CPU fallback remains allowed. Because only two single-call synthesis graphs are traced, overhead is narrower than the prior all-graph/decoder trace, but do not treat the profiled RTF as an unprofiled speed result. Require exact token hash, EOS, waveform sample count and acceptable waveform RMS before considering an unprofiled speed run. Base model only; no encoder add-on.
+
+
+## Android real-weight Vulkan projection screen (Run 46262202043)
+
+The experimental APK built and all 13 Android instrumentation tests passed. The real-weight projection fixture uses an actual FP16 source-projection MatMul from `decoder.source-projections.onnx`, with Mandarin-derived activation `M=48,K=1024,N=1024`. The shader uses FP16 weights with FP32 accumulation.
+
+Important environment limitation: GitHub's Android emulator selected **SwiftShader Device (Subzero)**, a software Vulkan implementation, not Pixel 9a GPU hardware. Results are correctness and API-path validation only, not evidence of Pixel GPU acceleration.
+
+- CPU ORT FP32 reference median: 164.645 ms (3 warmups, 11 measured).
+- Vulkan multirow-4 median: 118.805 ms GPU; 122.655 ms queue+fence (32 warmups, 12 interleaved measured).
+- All 49,152 outputs checked; max absolute error 7.45058e-07; NRMS 2.17003e-07.
+- Vulkan setup 65.633 ms; FP16 weight pack+mapped write 37.000 ms included in setup.
+- Device subgroup size 4; subgroup16 kernels skipped because the emulator did not support required subgroup size 16 plus compute arithmetic.
+- WebGPU FP32 GPU-only probe passed; shader-f16 was explicitly unsupported.
+- 4-bit and 8-bit low-bit numeric probes passed, but no real-model low-bit throughput or translation test was performed.
+
+Do not infer hardware GPU performance from this emulator result. A phone test would require a production integration that dispatches this exact projection in the live graph and compares end-to-end output; that integration does not exist yet. Do not ask the user to test this diagnostic APK as a full translation accelerator.
+
+## macOS Core ML decoder smoke test (Run 46262598859)
+
+The ARM64 macOS benchmark build succeeded, but the speech smoke test rejected Core ML placement. ONNX Runtime reported 2,112 of 2,529 cached-decoder nodes supported during capability discovery, but Core ML session creation failed on `/text_decoder/layers.23/p_choose_layer/Pow`: Core ML's iOS 18 Pow lowering expected a scalar FP16 output but received tensor<fp16,[1]>. The harness correctly fell back to CPU. Final provider registration for all five models was CPU-only; cached decoder Core ML node events were zero and `placement_valid=false`. The overall run failed the placement gate, so it provides no Core ML speedup evidence. Do not count the fallback run as an accelerator result.
+
+Potential follow-up only if pursuing Apple hardware: isolate and correct the Pow scalar-shape lowering in a copy of the cached-step graph, then rerun the same exact-token and provider-placement gate. This is unrelated to Pixel 9a Android acceleration and must not delay the Android work.
