@@ -103,7 +103,7 @@ final class OfflineBenchmark {
         boolean finalEos;
         String decoderMode, stageReport, tokenFingerprint, providerReport;
         double encoderSeconds=0,prefillSeconds=0,tokenSeconds=0,unitsSeconds=0,vocoderSeconds=0,projectionSeconds=0;
-        ProviderProfile profile=traceProviders?new ProviderProfile(dir.getParentFile()):null;
+        ProviderProfile profile=traceProviders?new ProviderProfile(dir.getParentFile(),gpu):null;
         long pushNanos = 0, pssNanos = 0;
         long computeCpuMs=0,computeCpuStart=0;
         String conditionsAfterLoad="",conditionsAfterCompute="",conditionsAfterClose="";
