@@ -1,12 +1,6 @@
 name: Full-vocabulary shared INT8 embedding and projection experiment
 on:
-  push:
-    branches: [seamless-streaming]
-    paths:
-      - '.github/workflows/seamless-tied-vocab-int8.yml'
-      - 'seamless-port/quantize_tied_vocab.py'
-      - 'seamless-port/test_tied_vocab.py'
-      - 'seamless-port/compare_tied_vocab.py'
+  # Retained for manual runs of the legacy, non-projected package only.
   workflow_dispatch:
 permissions:
   contents: read

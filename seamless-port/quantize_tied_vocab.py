@@ -158,7 +158,7 @@ def main(source,dest,group=64,graph=LEGACY_GRAPH):
             t=T(name=name,data_type=dtype,dims=shape);external(t,filename,offset,size)
             model.graph.initializer.append(t)
     onnx.save_model(model,str(dest/graph))
-    onnx.checker.check_model(str(dest/GRAPH))
+    onnx.checker.check_model(str(dest/graph))
     old=refs(source/graph)
     other_graphs=("encoder.int8.onnx","decoder.source-projections.onnx","units.onnx","vocoder.onnx")
     others=set().union(*(refs(source/n) for n in other_graphs if (source/n).is_file()))

@@ -17,11 +17,9 @@ on:
       - 'seamless-port/test_weight_only_int8.py'
       - 'seamless-port/fold_weights.py'
       - 'seamless-port/model_pack.py'
-      - 'seamless-port/speech_smoke.py'
       - 'seamless-port/check_fbank.py'
       - 'seamless-port/audio_fixture.py'
       - 'seamless-port/FbankCli.java'
-      - '.github/workflows/seamless-real-model.yml'
   workflow_dispatch:
     inputs:
       package_models:

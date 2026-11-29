@@ -3,11 +3,9 @@ on:
   push:
     branches: [seamless-streaming]
     paths:
-      - '.github/workflows/seamless-unit-duration-gate.yml'
       - 'seamless-port/compare_unit_durations.py'
       - 'seamless-port/split_unit_durations.py'
       - 'seamless-port/test_unit_durations.py'
-      - 'seamless-port/speech_smoke.py'
   workflow_dispatch:
 permissions:
   contents: read
