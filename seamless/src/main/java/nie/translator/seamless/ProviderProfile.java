@@ -7,7 +7,7 @@ import android.util.JsonToken;
 import java.io.*;
 import java.util.*;
 
-/** Optional ORT node-event tracing. Summaries are not device-driver placement evidence. */
+/** Optional ORT node-event tracing, restricted to the incremental decoder hot path. */
 final class ProviderProfile {
     private final File directory;
     private final Map<String,OrtSession> sessions=new LinkedHashMap<>();
@@ -16,13 +16,18 @@ final class ProviderProfile {
         directory=new File(parent,"provider-profiles");
         if(!directory.isDirectory()&&!directory.mkdirs())throw new IOException("Cannot create app-private profile directory");
     }
+    // The cached-step graph is called once for prefill and once per emitted
+    // token. Profiling every model (especially the encoder and vocoder) adds
+    // noise and large traces without answering the current decoder question.
+    private static boolean target(String name){return DecoderCache.STEP.equals(name);}
     void configure(OrtSession.SessionOptions options,String name)throws OrtException{
-        options.enableProfiling(new File(directory,name+"-"+UUID.randomUUID()).getAbsolutePath());
+        if(target(name))options.enableProfiling(new File(directory,"decoder-cached-step-"+UUID.randomUUID()).getAbsolutePath());
     }
-    void register(String name,OrtSession session){sessions.put(name,session);}
+    void register(String name,OrtSession session){if(target(name))sessions.put(name,session);}
     String finish(){
         if(report!=null)return report;
-        StringBuilder out=new StringBuilder("ORT provider node-event summary (summed kernel-event duration; not wall time or proof of TPU):");
+        StringBuilder out=new StringBuilder("Decoder cached-step ORT node-event summary (includes initial prefill and autoregressive steps; summed kernel-event duration, not wall time or proof of hardware acceleration):");
+        if(sessions.isEmpty())return out.append("\nNo incremental decoder session was captured.").toString();
         for(Map.Entry<String,OrtSession> entry:sessions.entrySet()){
             out.append("\n").append(entry.getKey()).append(": ");
             File file=null;
