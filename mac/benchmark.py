@@ -80,6 +80,19 @@ def filterbank(pcm):
                                      (points[2:,None]-bins[None,:])/(points[2:,None]-points[1:-1,None])))
     return np.log(np.maximum(power @ weights.T,np.finfo(np.float32).eps)).astype(np.float32)
 
+def append_filterbank_frames(features, pcm, seen, consumed, count):
+    """Write only newly available filterbank frames into a preallocated buffer."""
+    if count <= seen:
+        return seen
+    if count > len(features):
+        raise ValueError("Filterbank frame capacity exceeded")
+    new = filterbank(pcm[seen*160:consumed])[:count-seen]
+    if len(new) != count-seen:
+        raise ValueError("Filterbank schedule mismatch")
+    features[seen:count] = new
+    return count
+
+
 def schedule(n,interval):
     previous = 0
     for consumed in range(5120,n+5120,5120):
@@ -216,16 +229,16 @@ def run(args):
         initial_load=time.perf_counter()-start
         stage["session_load"]=0.
         begin=time.perf_counter()
-        # Compute filterbank per consumed chunk, avoiding future source context.
-        features=np.empty((0,80),np.float32); seen=0
+        # Preallocate once: repeated prefix replay still re-encodes the
+        # growing source context, but does not repeatedly concatenate/copy
+        # all previously computed frontend frames.
+        frame_capacity=max(0,(len(pcm)-400)//160+1)&~1
+        features=np.empty((frame_capacity,80),np.float32); seen=0
         for consumed,count,finished in schedule(len(pcm),args.schedule):
             t=time.perf_counter()
             # Each frame starts at 160*n; retain only new frames, including
             # the 240-sample overlap. Never recompute an already seen frame.
-            if count>seen:
-                new=filterbank(pcm[seen*160:consumed])[:count-seen]
-                if len(new)!=count-seen:raise ValueError("Filterbank schedule mismatch")
-                features=np.concatenate((features,new));seen=count
+            seen=append_filterbank_frames(features,pcm,seen,consumed,count)
             stage["filterbank"]+=time.perf_counter()-t
             emit(f"Source {consumed/RATE:.2f}/{duration:.2f}s, EOF={finished}")
             e=sessions.open(ENC);t=time.perf_counter()

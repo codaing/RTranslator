@@ -100,6 +100,8 @@ jobs:
           unzip -q model-artifact/seamless-projected-fp16-experimental.zip -d models
           rm -rf model-artifact
           df -h .
+      - name: Install audio fixture decoder
+        run: brew install ffmpeg
       - name: Prepare pinned public Mandarin WAV (not the user's 1.wav)
         run: |
           mkdir -p fixture reports

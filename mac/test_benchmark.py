@@ -10,12 +10,10 @@ class BenchmarkTest(unittest.TestCase):
         pcm=np.random.default_rng(42).integers(-32768,32767,213440,dtype=np.int16)
         full=b.filterbank(pcm)
         self.assertEqual(full.shape,(1332,80))
-        seen=0; pieces=[]
+        seen=0; buffer=np.empty_like(full)
         for consumed,count,finished in b.schedule(len(pcm),64):
-            if count>seen:
-                pieces.append(b.filterbank(pcm[seen*160:consumed])[:count-seen])
-                seen=count
-        np.testing.assert_allclose(np.concatenate(pieces),full,rtol=0,atol=1e-5)
+            seen=b.append_filterbank_frames(buffer,pcm,seen,consumed,count)
+        np.testing.assert_allclose(buffer[:seen],full,rtol=0,atol=1e-5)
         self.assertEqual(list(b.schedule(len(pcm),0)),[(len(pcm),1332,True)])
         self.assertTrue(any(not eof for _,_,eof in b.schedule(len(pcm),64)))
     def test_wav(self):
