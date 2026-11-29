@@ -19,7 +19,11 @@ enum GpuTuning {
     NNAPI_ENCODER(1,"NNAPI encoder (non-CPU devices)"),
     NNAPI_DECODER(2,"NNAPI decoder + projections (non-CPU devices)"),
     NNAPI_SYNTHESIS(12,"NNAPI acoustic units + vocoder (non-CPU devices)"),
-    NNAPI_ALL(15,"NNAPI all stages (non-CPU devices)");
+    NNAPI_ALL(15,"NNAPI all stages (non-CPU devices)"),
+    NNAPI_RELAXED_DECODER(2,"NNAPI relaxed FP16: decoder + projections"),
+    NNAPI_RELAXED_ENCODER(1,"NNAPI relaxed FP16: encoder"),
+    NNAPI_RELAXED_SYNTHESIS(12,"NNAPI relaxed FP16: acoustic units + vocoder"),
+    NNAPI_RELAXED_ALL(15,"NNAPI relaxed FP16: all stages");
     private final int mask;
     private final String label;
     GpuTuning(int mask,String label){this.mask=mask;this.label=label;}
@@ -50,14 +54,17 @@ enum GpuTuning {
     void configure(OrtSession.SessionOptions options,String name)throws OrtException{
         if(!uses(name))return;
         if(isNnapi()){
-            options.addNnapi(EnumSet.of(NNAPIFlags.CPU_DISABLED));
-            android.util.Log.i("SeamlessModels","NNAPI non-CPU devices requested for "+name+"; ORT CPU fallback allowed");
+            EnumSet<NNAPIFlags> flags=EnumSet.of(NNAPIFlags.CPU_DISABLED);
+            if(isRelaxed())flags.add(NNAPIFlags.USE_FP16);
+            options.addNnapi(flags);
+            android.util.Log.i("SeamlessModels","NNAPI "+flags+" requested for "+name+"; ORT CPU fallback allowed");
             return;
         }
         options.addWebGPU(Collections.emptyMap());
         android.util.Log.i("SeamlessModels","WebGPU requested for "+name+"; CPU fallback allowed");
     }
     boolean isNnapi(){return name().startsWith("NNAPI_");}
+    boolean isRelaxed(){return name().startsWith("NNAPI_RELAXED_");}
     boolean needsFp16Probe(){return !isNnapi()&&(mask&14)!=0;}
     static boolean missingShaderF16(OrtException e){
         String message=e.getMessage();
