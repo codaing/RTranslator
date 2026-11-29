@@ -1,0 +1,38 @@
+name: Pixel direct NNAPI float capability probe
+on:
+  push:
+    branches: [seamless-streaming]
+    paths:
+      - 'seamless-port/nnapi_float_probe.cpp'
+      - 'seamless-port/run_nnapi_float_probe.sh'
+      - '.github/workflows/seamless-nnapi-float-probe.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Android NDK
+        run: |
+          set +o pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          set -o pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
+      - name: Build standalone ARM64 native probe
+        run: |
+          set -euo pipefail
+          mkdir -p probe
+          NDK="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$NDK/aarch64-linux-android30-clang++" -std=c++17 -O2 -Wall -Wextra -static-libstdc++ seamless-port/nnapi_float_probe.cpp -lneuralnetworks -o probe/nnapi_float_probe
+          "$NDK/llvm-strip" probe/nnapi_float_probe
+          "$NDK/llvm-readelf" -h -d probe/nnapi_float_probe
+          cp seamless-port/run_nnapi_float_probe.sh probe/
+          printf '%s\n' 'Extract ZIP, connect unlocked Pixel with USB debugging enabled, run bash run_nnapi_float_probe.sh, send NNAPI-FLOAT-PROBE.txt. No APK or weights. Synthetic direct NNAPI operations only; shell access may differ from app access. Unsupported operations are expected and reported independently.' > probe/README.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pixel9a-direct-NNAPI-float-probe
+          path: probe/
+          retention-days: 30
