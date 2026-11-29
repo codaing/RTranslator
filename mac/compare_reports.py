@@ -30,6 +30,9 @@ def main():
     assert targets==expected_targets[profile],f"unexpected Core ML targets: {targets}"
     for key in ("model_manifest_sha256","pcm_sha256","input_seconds"):
         assert cpu[key]==candidate[key],f"mismatched {key}"
+    if candidate["requested_provider"]=="coreml-decoder":
+        assert cpu.get("experimental_model_patches")==candidate.get("experimental_model_patches"),"CPU/Core ML decoder patch mismatch"
+        assert candidate.get("experimental_model_patches",{}).get("folded_nodes")==24,"missing exact p_choose Pow fold"
     for key in ("token_ids","token_sha256","final_eos","acoustic_units","unit_sha256","waveform_samples"):
         assert cpu[key]==candidate[key],f"speech parity mismatch: {key}"
     x=np.load(cpu_dir/"waveform.npy",allow_pickle=False)

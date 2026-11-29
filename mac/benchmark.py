@@ -35,7 +35,23 @@ def digest(path):
             h.update(chunk)
     return h.hexdigest()
 
-def verify_model(directory):
+DECODER_POW_FOLD_VERSION = "pchoose-64-neg-half-to-0.125-fp16-v1"
+
+def decoder_pow_patch_info(directory, expected, actual):
+    path=Path(directory)/"decoder.cached-step.powfold.json"
+    if not path.is_file():return None
+    try:info=json.loads(path.read_text())
+    except Exception:return None
+    if (info.get("version")!=DECODER_POW_FOLD_VERSION or
+        info.get("model_manifest_sha256")!=MANIFEST or
+        info.get("source_sha256")!=expected or
+        info.get("patched_sha256")!=actual or
+        info.get("folded_nodes")!=24 or
+        info.get("constant_value_fp16")!=0.125):
+        return None
+    return info
+
+def verify_model(directory, allow_decoder_pow_fold=False):
     directory = Path(directory)
     manifest = directory / "sha256.json"
     if manifest.stat().st_size > 8*1024*1024 or digest(manifest) != MANIFEST:
@@ -47,8 +63,13 @@ def verify_model(directory):
         if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,240}", name) or name in (".", ".."):
             raise ValueError("Unsafe model path")
         p = directory / name
-        if p.is_symlink() or not p.is_file() or digest(p) != expected:
+        if p.is_symlink() or not p.is_file():
             raise ValueError("Model integrity check failed: " + name)
+        actual=digest(p)
+        if actual != expected:
+            patch=decoder_pow_patch_info(directory,expected,actual) if name==DEC and allow_decoder_pow_fold else None
+            if patch is None:
+                raise ValueError("Model integrity check failed: " + name)
     return MANIFEST
 
 def read_wav(path):
@@ -281,7 +302,11 @@ def run(args):
             raise ValueError("Core ML placement verification requires tracing every targeted graph")
     directory=Path(args.model).resolve()
     emit("Verifying exact projected model SHA-256 files...")
-    t=time.perf_counter();model_hash=verify_model(directory);verify_seconds=time.perf_counter()-t
+    t=time.perf_counter();model_hash=verify_model(directory,allow_decoder_pow_fold=args.allow_decoder_pow_fold);verify_seconds=time.perf_counter()-t
+    hashes=json.loads((directory/"sha256.json").read_text())
+    decoder_patch=decoder_pow_patch_info(directory,hashes[DEC],digest(directory/DEC))
+    if args.allow_decoder_pow_fold and decoder_patch is None:
+        raise ValueError("--allow-decoder-pow-fold requires the verified experimental decoder patch")
     pcm,pcm_hash=read_wav(args.wav);duration=len(pcm)/RATE
     meta=json.loads((directory/"tokenizer.json").read_text())
     dm=json.loads((directory/"decoder.incremental.meta.json").read_text())
@@ -391,7 +416,8 @@ def run(args):
         "lifecycle":args.lifecycle,"threads":args.threads,"quiet":args.quiet,"thread_pool_mode":sessions.thread_pool_mode,
         "trace":bool(sessions.trace_models),"trace_models":sorted(sessions.trace_models),
         "trace_first_calls":args.trace_first_calls,
-        "model_manifest_sha256":model_hash,"pcm_sha256":pcm_hash,"input_seconds":duration,"output_seconds":len(audio)/RATE,
+        "model_manifest_sha256":model_hash,"experimental_model_patches":decoder_patch,
+        "pcm_sha256":pcm_hash,"input_seconds":duration,"output_seconds":len(audio)/RATE,
         "target_tokens":len(tokens)-prefix_count,"token_sha256":h,"token_ids":tokens,"final_eos":final_eos,
         "reference_token_match":h==REFERENCE_TOKENS if pcm_hash==REFERENCE_PCM and args.schedule==0 else None,
         "acoustic_units":unit_count,"unit_sha256":hashlib.sha256(np.asarray(unit_ids,dtype="<i8").tobytes()).hexdigest(),
@@ -419,6 +445,8 @@ def parser():
     p.add_argument("--threads",type=int,choices=range(1,9),default=4)
     p.add_argument("--trace",action="store_true");p.add_argument("--trace-models",type=parse_trace_models,default=())
     p.add_argument("--trace-first-calls",type=int,default=0)
+    p.add_argument("--allow-decoder-pow-fold",action="store_true",
+                   help="Accept the verified CI-only exact FP16 p_choose scalar constant-fold patch")
     p.add_argument("--quiet",action="store_true");p.add_argument("--require-coreml-placement",action="store_true")
     p.add_argument("--self-test",action="store_true")
     return p

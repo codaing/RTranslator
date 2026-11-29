@@ -17,6 +17,19 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(b.coreml_targets("coreml-synthesis"),(b.UNIT,b.VOC))
         with self.assertRaises(ValueError):b.coreml_targets("invalid")
 
+    def test_decoder_pow_patch_metadata_validation(self):
+        with tempfile.TemporaryDirectory() as d:
+            expected="a"*64;actual="b"*64
+            info={"version":b.DECODER_POW_FOLD_VERSION,"model_manifest_sha256":b.MANIFEST,
+                  "source_sha256":expected,"patched_sha256":actual,"folded_nodes":24,
+                  "constant_value_fp16":0.125}
+            (Path(d)/"decoder.cached-step.powfold.json").write_text(b.json.dumps(info))
+            self.assertEqual(b.decoder_pow_patch_info(d,expected,actual),info)
+            self.assertIsNone(b.decoder_pow_patch_info(d,expected,"c"*64))
+            info["folded_nodes"]=23
+            (Path(d)/"decoder.cached-step.powfold.json").write_text(b.json.dumps(info))
+            self.assertIsNone(b.decoder_pow_patch_info(d,expected,actual))
+
     def test_trace_first_call_limit(self):
         self.assertFalse(b.trace_limit_reached(1,2))
         self.assertTrue(b.trace_limit_reached(2,2))

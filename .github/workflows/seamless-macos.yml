@@ -121,8 +121,8 @@ jobs:
         with:
           python-version: '3.12'
           architecture: arm64
-      - name: Install report comparison dependency
-        run: python -m pip install numpy==1.26.4
+      - name: Install report comparison and exact ONNX graph patch dependencies
+        run: python -m pip install numpy==1.26.4 onnx==1.19.1
       - uses: actions/download-artifact@v4
         with:
           name: Seamless-Mac-Benchmark-arm64
@@ -152,6 +152,16 @@ jobs:
         run: |
           test -f models/sha256.json
           df -h .
+      - name: Fold the exact FP16 p_choose scalar constants for Core ML compatibility
+        run: |
+          python mac/patch_decoder_pow.py models/decoder.cached-step.onnx
+          python mac/patch_decoder_pow.py --self-test
+      - name: Cache verified original model before experimental patching
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: models
+          key: seamless-projected-fp16-${{ env.MODEL_RUN }}-${{ runner.os }}-${{ runner.arch }}
       - name: Install audio fixture decoder
         run: brew install ffmpeg
       - name: Prepare pinned public Mandarin WAV (not the user's 1.wav)
@@ -170,8 +180,8 @@ jobs:
           set -euo pipefail
           engine=app/SeamlessMacBenchmark.app/Contents/Resources/engine/seamless-benchmark
           mkdir -p reports/cpu reports/coreml
-          "$engine" --model models --wav fixture/mandarin.wav --output reports/cpu --schedule 0 --provider cpu --lifecycle persistent --threads 4 --trace --trace-models decoder.cached-step.onnx --trace-first-calls 2 | tee reports/cpu-console.txt
-          "$engine" --model models --wav fixture/mandarin.wav --output reports/coreml --schedule 0 --provider coreml-decoder --compute-units CPUAndNeuralEngine --lifecycle persistent --threads 4 --trace --trace-models decoder.cached-step.onnx --trace-first-calls 2 --require-coreml-placement | tee reports/coreml-console.txt
+          "$engine" --model models --wav fixture/mandarin.wav --output reports/cpu --schedule 0 --provider cpu --lifecycle persistent --threads 4 --trace --trace-models decoder.cached-step.onnx --trace-first-calls 2 --allow-decoder-pow-fold | tee reports/cpu-console.txt
+          "$engine" --model models --wav fixture/mandarin.wav --output reports/coreml --schedule 0 --provider coreml-decoder --compute-units CPUAndNeuralEngine --lifecycle persistent --threads 4 --trace --trace-models decoder.cached-step.onnx --trace-first-calls 2 --allow-decoder-pow-fold --require-coreml-placement | tee reports/coreml-console.txt
       - name: Verify decoder provider placement, exact speech parity and generated audio
         run: |
           python mac/compare_reports.py --cpu reports/cpu/report.json --candidate reports/coreml/report.json
@@ -193,9 +203,3 @@ jobs:
           path: reports/
           if-no-files-found: warn
           retention-days: 14
-      - name: Cache exact projected model
-        if: always() && steps.model-cache.outputs.cache-hit != 'true' && hashFiles('models/sha256.json') != ''
-        uses: actions/cache/save@v4
-        with:
-          path: models
-          key: seamless-projected-fp16-${{ env.MODEL_RUN }}-${{ runner.os }}-${{ runner.arch }}
