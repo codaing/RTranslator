@@ -321,7 +321,7 @@ public final class MainActivity extends Activity {
                         () -> cancelRequested || closed,this::publishStatus,wavName,
                         TpuFfnRuntime.available());
             } catch(Exception | OutOfMemoryError e) {
-                result="Automatic speed sweep failed or was cancelled:\\n"+e;
+                result="Automatic speed sweep failed or was cancelled:\n"+e;
             }
             lastReport=result;
             final String finalResult=result;

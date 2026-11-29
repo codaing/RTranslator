@@ -48,7 +48,7 @@ final class AutoBenchmark {
                         relativeDifference(reference.generatedSamples,candidate.generatedSamples)<=0.02&&nrms<=0.02;
                 if(round==0){results[i].firstNrms=nrms;results[i].firstParity=parity;}
                 else{results[i].secondNrms=nrms;results[i].secondParity=parity;}
-                candidate.waveform=null;
+                if(i!=0)candidate.waveform=null;
             }
             reference.waveform=null;
         }
