@@ -65,11 +65,11 @@ final class BenchmarkApp: NSObject, NSApplicationDelegate {
     }
     @objc func pickModel() {
         let p=NSOpenPanel();p.canChooseDirectories=true;p.canChooseFiles=false;p.allowsMultipleSelection=false
-        if p.runModal()==.OK,let u=p.url {modelURL=u;model.stringValue=u.path}
+        if p.runModal() == .OK,let u=p.url {modelURL=u;model.stringValue=u.path}
     }
     @objc func pickWav() {
         let p=NSOpenPanel();p.canChooseDirectories=false;p.canChooseFiles=true;p.allowsMultipleSelection=false
-        if p.runModal()==.OK,let u=p.url {wavURL=u;wav.stringValue=u.path}
+        if p.runModal() == .OK,let u=p.url {wavURL=u;wav.stringValue=u.path}
     }
     @objc func start() {
         guard process==nil,let m=modelURL,let w=wavURL else {output.string="Select both model folder and WAV first.";return}
