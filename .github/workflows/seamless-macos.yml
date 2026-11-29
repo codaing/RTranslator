@@ -21,7 +21,7 @@ on:
         description: 'Real-model smoke lifecycle'
         type: choice
         options: [staged, persistent]
-        default: staged
+        default: persistent
 permissions:
   contents: read
   actions: read
@@ -79,7 +79,7 @@ jobs:
     env:
       MODEL_RUN: ${{ inputs.model_run_id || '46083582838' }}
       BENCH_PROVIDER: ${{ inputs.provider || 'cpu' }}
-      BENCH_LIFECYCLE: ${{ inputs.lifecycle || 'staged' }}
+      BENCH_LIFECYCLE: ${{ inputs.lifecycle || 'persistent' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
