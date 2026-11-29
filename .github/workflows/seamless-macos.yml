@@ -12,16 +12,6 @@ on:
         description: 'Run containing exact original projected model artifact'
         default: '46083582838'
         type: string
-      provider:
-        description: 'Real-model smoke provider'
-        type: choice
-        options: [cpu, coreml-encoder]
-        default: cpu
-      lifecycle:
-        description: 'Real-model smoke lifecycle'
-        type: choice
-        options: [staged, persistent]
-        default: persistent
 permissions:
   contents: read
   actions: read
@@ -78,8 +68,6 @@ jobs:
     timeout-minutes: 60
     env:
       MODEL_RUN: ${{ inputs.model_run_id || '46083582838' }}
-      BENCH_PROVIDER: ${{ inputs.provider || 'cpu' }}
-      BENCH_LIFECYCLE: ${{ inputs.lifecycle || 'persistent' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -113,26 +101,32 @@ jobs:
               w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000)
               w.writeframes(Path("fixture/mandarin.pcm").read_bytes())
           PY
-      - name: Run complete translation from packaged executable
+      - name: Run matched persistent CPU and Core ML encoder translations
         run: |
-          set -o pipefail
-          app/SeamlessMacBenchmark.app/Contents/Resources/engine/seamless-benchmark --model models --wav fixture/mandarin.wav --output reports --schedule 0 --provider "$BENCH_PROVIDER" --lifecycle "$BENCH_LIFECYCLE" --threads 3 | tee reports/console.txt
-      - name: Verify report and actual generated audio
+          set -euo pipefail
+          engine=app/SeamlessMacBenchmark.app/Contents/Resources/engine/seamless-benchmark
+          mkdir -p reports/cpu reports/coreml
+          "$engine" --model models --wav fixture/mandarin.wav --output reports/cpu --schedule 0 --provider cpu --lifecycle persistent --threads 3 --trace | tee reports/cpu-console.txt
+          "$engine" --model models --wav fixture/mandarin.wav --output reports/coreml --schedule 0 --provider coreml-encoder --compute-units CPUAndNeuralEngine --lifecycle persistent --threads 3 --trace --require-coreml-placement | tee reports/coreml-console.txt
+      - name: Verify provider placement, exact speech parity and generated audio
         run: |
+          python3 mac/compare_reports.py --cpu reports/cpu/report.json --candidate reports/coreml/report.json
           python3 - <<'PY'
           import json,wave
           from pathlib import Path
-          x=json.loads(Path("reports/report.json").read_text())
-          assert x["status"]=="PASS" and x["final_eos"] and x["target_tokens"]>=2
-          assert x["architecture"]=="arm64" and x["model_manifest_sha256"]=="155a98d195871cb43d7b4e025033948037c390bec8e6338617ec83c90c015107"
-          with wave.open("reports/translation.wav","rb") as w:
-              assert w.getnframes()==x["waveform_samples"] and w.getnframes()>0
-          print("RTF",x["processing_rtf"],"peak RSS MiB",x["peak_process_rss_mib"])
+          for name in ("cpu","coreml"):
+              x=json.loads((Path("reports")/name/"report.json").read_text())
+              assert x["status"]=="PASS" and x["final_eos"] and x["target_tokens"]>=2
+              assert x["architecture"]=="arm64" and x["model_manifest_sha256"]=="155a98d195871cb43d7b4e025033948037c390bec8e6338617ec83c90c015107"
+              with wave.open(str(Path("reports")/name/"translation.wav"),"rb") as w:
+                  assert w.getnframes()==x["waveform_samples"] and w.getnframes()>0
+              print(name,"RTF",x["processing_rtf"],"peak RSS MiB",x["peak_process_rss_mib"],
+                    "CoreML encoder node events",x["coreml_encoder_node_events"])
           PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Seamless-Mac-real-speech-report
+          name: Seamless-Mac-CPU-CoreML-parity-report
           path: reports/
           if-no-files-found: warn
           retention-days: 14

@@ -132,10 +132,15 @@ def rss_peak():
 def emit(*args):
     print(*args,flush=True)
 
+def count_provider_nodes(profiles, model, provider):
+    """Count actual ORT node-kernel events assigned to a named execution provider."""
+    return sum(int(value[0]) for key,value in profiles.get(model,{}).items()
+               if key.split("/",1)[0] == provider)
+
 class Sessions:
     def __init__(self, directory, args, output, stage):
         self.directory=directory;self.args=args;self.output=output;self.stage=stage
-        self.loaded={}; self.placement={}; self.profiles={}; self.load_log={}
+        self.loaded={}; self.placement={}; self.provider_options={}; self.profiles={}; self.load_log={}
         self.thread_pool_mode="per-session"
         if args.lifecycle=="persistent":
             setter=getattr(ort,"set_global_thread_pool_sizes",None)
@@ -175,6 +180,8 @@ class Sessions:
         if self.args.provider!="cpu" and name==ENC and "CoreMLExecutionProvider" not in s.get_providers():
             raise RuntimeError("Requested CoreML EP was not registered")
         self.loaded[name]=s; self.placement[name]=s.get_providers()
+        try:self.provider_options[name]=s.get_provider_options()
+        except Exception:self.provider_options[name]={}
         elapsed=time.perf_counter()-t
         self.stage["session_load"]+=elapsed
         self.load_log[name]=elapsed
@@ -225,6 +232,8 @@ def run(args):
         raise ValueError("Staged lifecycle is EOF-only")
     if args.trace and args.lifecycle=="staged":
         raise ValueError("Tracing requires persistent sessions")
+    if args.require_coreml_placement and (args.provider!="coreml-encoder" or not args.trace):
+        raise ValueError("Core ML placement verification requires --provider coreml-encoder and --trace")
     directory=Path(args.model).resolve()
     emit("Verifying exact projected model SHA-256 files...")
     t=time.perf_counter();model_hash=verify_model(directory);verify_seconds=time.perf_counter()-t
@@ -234,7 +243,7 @@ def run(args):
     tokens=list(meta["prefix"]);prefix_count=len(tokens)
     stage={k:0.0 for k in ("filterbank","encoder","source_projections","decoder_prefill","decoder_steps","decoder_comma","units","vocoder","session_load","session_release")}
     sessions=Sessions(directory,args,out,stage)
-    waves=[];unit_count=0;duration_start=0;first=None;final_eos=False;encoder_calls=0;decoder_calls=0
+    waves=[];unit_count=0;unit_ids=[];duration_start=0;first=None;final_eos=False;encoder_calls=0;decoder_calls=0
     initial_load=0.;compute=0.;close=0.;decisions=[]
     start=time.perf_counter()
     try:
@@ -297,6 +306,7 @@ def run(args):
             if args.lifecycle=="staged":sessions.close(UNIT)
             if len(ids)<(1 if finished else 50):continue
             if np.any(ids<0) or np.any(ids>=10000):raise ValueError("Invalid acoustic unit")
+            unit_ids.extend(int(x) for x in ids)
             v=sessions.open(VOC);t=time.perf_counter()
             audio=v.run(["waveform"],{"units":ids[None,:]})[0].reshape(-1)
             finite(audio)
@@ -311,11 +321,17 @@ def run(args):
         t=time.perf_counter();sessions.close_all();close=time.perf_counter()-t
     audio=np.concatenate(waves) if waves else np.empty(0,np.float32)
     h=token_hash(tokens)
-    success=bool(final_eos and len(audio)>0 and np.sqrt(np.mean(audio**2))>1e-5)
+    coreml_nodes=count_provider_nodes(sessions.profiles,ENC,"CoreMLExecutionProvider")
+    coreml_placement_valid=None if args.provider=="cpu" else coreml_nodes>0
+    success=bool(final_eos and len(audio)>0 and np.sqrt(np.mean(audio**2))>1e-5
+                 and (not args.require_coreml_placement or coreml_placement_valid))
     result={"status":"PASS" if success else "FAIL","scope":"offline WAV benchmark; prefix replay is not real microphone streaming",
         "architecture":platform.machine(),"platform":platform.platform(),"ort":ort.__version__,"available_providers":ort.get_available_providers(),
         "requested_provider":args.provider,"coreml_compute_units":args.compute_units,"registered_providers":sessions.placement,
-        "provider_note":"Registered EPs do not establish actual placement; trace shows ORT EP assignment, not internal Core ML ANE/GPU placement.",
+        "provider_options":sessions.provider_options,
+        "coreml_encoder_node_events":coreml_nodes,"coreml_placement_valid":coreml_placement_valid,
+        "require_coreml_placement":args.require_coreml_placement,
+        "provider_note":"Node events establish ORT EP assignment only; they do not reveal whether Core ML internally used CPU, GPU or Neural Engine.",
         "lifecycle":args.lifecycle,"threads":args.threads,"quiet":args.quiet,"thread_pool_mode":sessions.thread_pool_mode,"trace":args.trace,
         "model_manifest_sha256":model_hash,"pcm_sha256":pcm_hash,"input_seconds":duration,"output_seconds":len(audio)/RATE,
         "target_tokens":len(tokens)-prefix_count,"token_sha256":h,"token_ids":tokens,"final_eos":final_eos,
@@ -343,6 +359,7 @@ def parser():
     p.add_argument("--lifecycle",choices=("persistent","staged"),default="persistent")
     p.add_argument("--threads",type=int,choices=range(1,9),default=4)
     p.add_argument("--trace",action="store_true");p.add_argument("--quiet",action="store_true")
+    p.add_argument("--require-coreml-placement",action="store_true")
     p.add_argument("--self-test",action="store_true")
     return p
 
