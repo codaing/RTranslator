@@ -166,16 +166,28 @@ def make_module(nodes,ins,outs,weights,base,examples):
             return tuple(vals[n] for n in outs)
     return Block()
 
-def quantize(block,examples,ins):
+def quantize(block,examples,ins,profile="int8"):
     converter=tf.lite.TFLiteConverter.from_concrete_functions([block.run.get_concrete_function()],block)
     converter.optimizations=[tf.lite.Optimize.DEFAULT]
     # Signature dictionary preserves input identity even if TFLite reorders inputs.
     converter.representative_dataset=lambda:({("input_"+str(i)):v[n] for i,n in enumerate(ins)} for v in examples)
-    converter.target_spec.supported_ops=[tf.lite.OpsSet.TFLITE_BUILTINS_INT8]
-    converter.inference_input_type=tf.int8;converter.inference_output_type=tf.int8
-    return converter.convert()
+    if profile=="int8":
+        converter.target_spec.supported_ops=[tf.lite.OpsSet.TFLITE_BUILTINS_INT8]
+        converter.inference_input_type=tf.int8;converter.inference_output_type=tf.int8
+        return converter.convert()
+    if profile!="linear-int8":raise ValueError("unknown quantization profile")
+    # Keep normalization, attention products, residuals and nonlinear math
+    # in float; permit only weight-bearing dense and convolution kernels
+    # to use integer arithmetic. Verify the actual TFLite tensor types below.
+    converter.target_spec.supported_ops=[tf.lite.OpsSet.TFLITE_BUILTINS]
+    deny=["MEAN","SUB","SQUARED_DIFFERENCE","RSQRT","ADD","MUL","LOGISTIC",
+          "SOFTMAX","BATCH_MATMUL","GATHER","RESHAPE","TRANSPOSE","PAD","SPLIT","RELU"]
+    options=tf.lite.experimental.QuantizationDebugOptions(denylisted_ops=deny,fully_quantize=False)
+    debugger=tf.lite.experimental.QuantizationDebugger(converter=converter,
+        debug_dataset=converter.representative_dataset,debug_options=options)
+    return debugger.get_nondebug_quantized_model()
 
-def invoke(blob, values, ins, outs):
+def invoke(blob, values, ins, outs, profile="int8", diagnostics=False):
     it=tf.lite.Interpreter(model_content=blob,num_threads=4,
         experimental_op_resolver_type=tf.lite.experimental.OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES)
     it.allocate_tensors()
@@ -188,20 +200,35 @@ def invoke(blob, values, ins, outs):
     if set(details)!=expected_in or set(od)!=expected_out:raise ValueError("unexpected TFLite signature: "+repr(signatures))
     def q(v,info):
         scale,zero=info["quantization"]
-        if info["dtype"]!=np.int8 or scale<=0 or tuple(info["shape"])!=v.shape:raise ValueError("bad integer input")
+        if tuple(info["shape"])!=v.shape:raise ValueError("bad input shape")
+        if info["dtype"]==np.float32 and profile=="linear-int8":return v.astype(np.float32)
+        if info["dtype"]!=np.int8 or scale<=0:raise ValueError("bad integer input")
         return np.clip(np.rint(v/scale)+zero,-128,127).astype(np.int8)
     inputs={k:q(values[ins[i]],details[k]) for i,k in enumerate("input_"+str(j) for j in range(len(ins)))}
     start=time.perf_counter();raw=runner(**inputs);elapsed=time.perf_counter()-start
     result={}
     for i,n in enumerate(outs):
         key="output_"+str(i);scale,zero=od[key]["quantization"]
-        if od[key]["dtype"]!=np.int8 or scale<=0:raise ValueError("bad integer output")
-        result[n]=(raw[key].astype(np.float32)-zero)*scale
+        if od[key]["dtype"]==np.float32 and profile=="linear-int8":result[n]=raw[key]
+        else:
+            if od[key]["dtype"]!=np.int8 or scale<=0:raise ValueError("bad integer output")
+            result[n]=(raw[key].astype(np.float32)-zero)*scale
     ops=collections.Counter(v["op_name"] for v in it._get_ops_details())
     if any(k.startswith("Flex") or k=="CUSTOM" for k in ops):raise ValueError("nonbuiltin op")
-    return result,elapsed,dict(ops)
+    if not diagnostics:return result,elapsed,dict(ops)
+    tensors={t["index"]:t for t in it.get_tensor_details()}
+    types=collections.Counter()
+    linear={"FULLY_CONNECTED","CONV_2D","DEPTHWISE_CONV_2D"}
+    for op in it._get_ops_details():
+        kind=op["op_name"]
+        if kind not in linear:continue
+        indices=list(op["inputs"][:2])+list(op["outputs"])
+        dtypes=[tensors[int(i)]["dtype"] for i in indices]
+        mode="int8" if all(t==np.int8 for t in dtypes) else "other"
+        types[kind+"/"+mode]+=1
+    return result,elapsed,dict(ops),dict(types)
 
-def run(path,report):
+def run(path,report,profile="int8"):
     model=onnx.load(str(path),load_external_data=False);g=model.graph
     weights={t.name:t for t in g.initializer};nodes=list(g.node)
     spans=plan(g)
@@ -216,8 +243,9 @@ def run(path,report):
             print("Partition",i,"nodes",start,end,"inputs",ins,"outputs",outs,flush=True)
             tf.keras.backend.clear_session()
             block=make_module(nodes[start:end],ins,outs,weights,path.parent,samples[-1])
-            blob=quantize(block,samples[:-1],ins)
-            q,elapsed,ops=invoke(blob,quantized,ins,outs)
+            blob=quantize(block,samples[:-1],ins,profile)
+            q,elapsed,ops,types=invoke(blob,quantized,ins,outs,profile,True)
+            local,_,_=invoke(blob,samples[-1],ins,outs,profile)
             quantized.update(q)
             for v in samples:
                 y=block.run(*(tf.convert_to_tensor(v[n]) for n in ins))
@@ -226,18 +254,30 @@ def run(path,report):
                     if name not in live:del v[name]
             for name in list(quantized):
                 if name not in live:del quantized[name]
+            def error(a,b):
+                if a.shape!=b.shape or not np.isfinite(a).all():raise ValueError("invalid block output")
+                return float(np.linalg.norm(a.astype(np.float64)-b)/max(np.linalg.norm(b.astype(np.float64)),1e-12))
+            local_nrms={n:error(local[n],samples[-1][n]) for n in outs}
+            chained_nrms={n:error(quantized[n],samples[-1][n]) for n in outs}
+            print("block error",json.dumps({"partition":i,"local_nrms":local_nrms,"chained_nrms":chained_nrms,"linear_types":types}),flush=True)
             name=f"encoder-part-{i:02d}.tflite";(candidate/name).write_bytes(blob)
             rows.append({"file":name,"node_range":[start,end],"input_names":ins,"output_names":outs,
                          "input_signature":["input_"+str(j) for j in range(len(ins))],
                          "output_signature":["output_"+str(j) for j in range(len(outs))],
-                         "live_after":sorted(live),"bytes":len(blob),"host_cpu_seconds":elapsed,"operators":ops})
+                         "live_after":sorted(live),"bytes":len(blob),"host_cpu_seconds":elapsed,"operators":ops,
+                         "linear_kernel_types":types,"local_nrms":local_nrms,"chained_nrms":chained_nrms})
             del blob,block;gc.collect()
         def nrms(y):
             if y.shape!=reference.shape or not np.isfinite(y).all():raise ValueError("invalid final output")
             return float(np.linalg.norm(y.astype(np.float64)-reference)/max(np.linalg.norm(reference.astype(np.float64)),1e-12))
         float_error=nrms(samples[-1]["encoded"]);int_error=nrms(quantized["encoded"])
-        result={"partitions":rows,"float_nrms":float_error,"int8_nrms":int_error,
-                "host_screen_pass":float_error<=1e-4 and int_error<=0.05,
+        coverage=collections.Counter()
+        for row in rows:coverage.update(row["linear_kernel_types"])
+        integer=sum(v for k,v in coverage.items() if k.endswith("/int8"))
+        total=sum(coverage.values())
+        result={"profile":profile,"partitions":rows,"float_nrms":float_error,"int8_nrms":int_error,
+                "linear_kernel_types":dict(coverage),"int8_linear_op_fraction":integer/max(total,1),
+                "host_screen_pass":float_error<=1e-4 and int_error<=0.05 and integer>0,
                 "scope":"one fixed shape; overlapping public calibration and test windows; no TPU proof"}
         (report/"encoder-tflite-report.json").write_text(json.dumps(result,indent=2)+"\n")
         print(json.dumps(result),flush=True)
@@ -252,4 +292,5 @@ def run(path,report):
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("model",type=Path);p.add_argument("report",type=Path)
-    a=p.parse_args();run(a.model.resolve(),a.report)
+    p.add_argument("--profile",choices=["int8","linear-int8"],default="int8")
+    a=p.parse_args();run(a.model.resolve(),a.report,a.profile)

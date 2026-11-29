@@ -36,4 +36,16 @@ class TestLower(unittest.TestCase):
         y,_,_=invoke(blob,x,["fbank"],["encoded"])
         np.testing.assert_allclose(y["encoded"],x["fbank"]*2,atol=.05)
 
+    def test_selective_integer_dense(self):
+        w=np.eye(4,dtype=np.float32)
+        init=nh.from_array(w,name="w")
+        nodes=[h.make_node("MatMul",["fbank","w"],["a"]),
+               h.make_node("Add",["a","fbank"],["encoded"])]
+        x={"fbank":np.array([[0.,1.,2.,3.]],np.float32)}
+        block=make_module(nodes,["fbank"],["encoded"],{"w":init},Path("."),x)
+        blob=quantize(block,[x],["fbank"],"linear-int8")
+        y,_,_,types=invoke(blob,x,["fbank"],["encoded"],"linear-int8",True)
+        self.assertGreater(types.get("FULLY_CONNECTED/int8",0),0)
+        np.testing.assert_allclose(y["encoded"],x["fbank"]*2,atol=.05)
+
 if __name__=="__main__":unittest.main()

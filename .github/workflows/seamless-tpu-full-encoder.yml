@@ -1,4 +1,4 @@
-name: Full speech encoder static INT8 TFLite feasibility
+name: Speech encoder mixed precision TFLite feasibility
 on:
   push:
     branches: [seamless-streaming]
@@ -71,7 +71,7 @@ jobs:
           OMP_NUM_THREADS: '4'
         run: |
           set -o pipefail
-          /tmp/tflite-env/bin/python -u seamless-port/tpu_encoder_partitions.py model-check/encoder.static.onnx encoder-report 2>&1 | tee encoder-report/conversion.log
+          /tmp/tflite-env/bin/python -u seamless-port/tpu_encoder_partitions.py model-check/encoder.static.onnx encoder-report --profile linear-int8 2>&1 | tee encoder-report/conversion.log
       - name: Record original model license
         if: always()
         run: |
