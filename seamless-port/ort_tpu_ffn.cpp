@@ -130,10 +130,10 @@ struct Kernel{
         add(ANEURALNETWORKS_INT32,{});int32_t none=ANEURALNETWORKS_FUSED_NONE;
         ck(ANeuralNetworksModel_setOperandValue(model.get(),7,&none,sizeof(none)),"none");
         add(half,{1,1024});
-        uint32_t in1[]={0,1,2,3},out1=4,in2[]={4,5,6,7},out2=8,input=0;
+        uint32_t in1[]={0,1,2,3},out1=4,in2[]={4,5,6,7},out2=8,input_index=0;
         ck(ANeuralNetworksModel_addOperation(model.get(),ANEURALNETWORKS_FULLY_CONNECTED,4,in1,1,&out1),"expansion");
         ck(ANeuralNetworksModel_addOperation(model.get(),ANEURALNETWORKS_FULLY_CONNECTED,4,in2,1,&out2),"contraction");
-        ck(ANeuralNetworksModel_identifyInputsAndOutputs(model.get(),1,&input,1,&out2),"io");
+        ck(ANeuralNetworksModel_identifyInputsAndOutputs(model.get(),1,&input_index,1,&out2),"io");
         ck(ANeuralNetworksModel_finish(model.get()),"model_finish");
         const ANeuralNetworksDevice* devices[]={tpu()};bool support[2]={};
         ck(ANeuralNetworksModel_getSupportedOperationsForDevices(model.get(),devices,1,support),"supported");
