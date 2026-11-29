@@ -7,8 +7,8 @@ android {
         applicationId 'nie.translator.seamless'
         minSdk 28
         targetSdk 36
-        versionCode 13
-        versionName '0.13-fp16-staged-lifecycle'
+        versionCode 14
+        versionName '0.14-decoder-profile'
         ndk { abiFilters 'arm64-v8a' }
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
