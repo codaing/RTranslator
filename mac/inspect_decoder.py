@@ -47,6 +47,28 @@ def main():
                 print("  input-shape",input_name,shape_of(infos[input_name]),flush=True)
             if producer is not None:
                 print("  input-producer",producer.op_type,producer.name,"outputs",list(producer.output),flush=True)
+    empty=producers.get("/Constant_5_output_0")
+    if empty is not None:
+        print("\\nEMPTY CONSTANT:",empty.name,"consumers",
+              [(n.op_type,n.name) for n in consumers.get("/Constant_5_output_0",[])],flush=True)
+        for attr in empty.attribute:
+            if attr.name=="value":
+                t=attr.t
+                print("  value",TensorProto.DataType.Name(t.data_type),list(t.dims),
+                      numpy_helper.to_array(t).tolist(),flush=True)
+    slices=[n for n in graph.node if n.op_type=="Slice" and "text_decoder/layers." in n.name]
+    print("\\nDECODER SLICE NODES:",len(slices),flush=True)
+    for node in slices[:180]:
+        print("SLICE",node.name,"inputs",list(node.input),"outputs",list(node.output),flush=True)
+        for input_name in node.input:
+            producer=producers.get(input_name)
+            if producer is not None and producer.op_type=="Constant":
+                for attr in producer.attribute:
+                    if attr.name=="value":
+                        t=attr.t
+                        if __import__("math").prod(t.dims or [1])<=16:
+                            print("  CONST",input_name,TensorProto.DataType.Name(t.data_type),
+                                  list(t.dims),numpy_helper.to_array(t).tolist(),flush=True)
     nodes=[n for n in graph.node if n.op_type=="Pow"]
     print("\\nPow node count:",len(nodes),flush=True)
     for i,n in enumerate(nodes):
