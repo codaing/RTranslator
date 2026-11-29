@@ -83,5 +83,6 @@ jobs:
           path: |
             speech-reports/
             candidate/decoder.cached-step.final-proj-argmax.json
+            candidate/decoder.cached-step.final-proj-argmax.onnx
           if-no-files-found: warn
           retention-days: 7
