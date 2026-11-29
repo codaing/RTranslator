@@ -322,6 +322,8 @@ def run(args):
     audio=np.concatenate(waves) if waves else np.empty(0,np.float32)
     h=token_hash(tokens)
     coreml_nodes=count_provider_nodes(sessions.profiles,ENC,"CoreMLExecutionProvider")
+    coreml_node_time_ms=sum(int(value[1]) for key,value in sessions.profiles.get(ENC,{}).items()
+                            if key.split("/",1)[0]=="CoreMLExecutionProvider")/1000.0
     coreml_placement_valid=None if args.provider=="cpu" else coreml_nodes>0
     success=bool(final_eos and len(audio)>0 and np.sqrt(np.mean(audio**2))>1e-5
                  and (not args.require_coreml_placement or coreml_placement_valid))
@@ -329,14 +331,16 @@ def run(args):
         "architecture":platform.machine(),"platform":platform.platform(),"ort":ort.__version__,"available_providers":ort.get_available_providers(),
         "requested_provider":args.provider,"coreml_compute_units":args.compute_units,"registered_providers":sessions.placement,
         "provider_options":sessions.provider_options,
-        "coreml_encoder_node_events":coreml_nodes,"coreml_placement_valid":coreml_placement_valid,
+        "coreml_encoder_node_events":coreml_nodes,"coreml_encoder_node_time_ms":coreml_node_time_ms,
+        "coreml_placement_valid":coreml_placement_valid,
         "require_coreml_placement":args.require_coreml_placement,
         "provider_note":"Node events establish ORT EP assignment only; they do not reveal whether Core ML internally used CPU, GPU or Neural Engine.",
         "lifecycle":args.lifecycle,"threads":args.threads,"quiet":args.quiet,"thread_pool_mode":sessions.thread_pool_mode,"trace":args.trace,
         "model_manifest_sha256":model_hash,"pcm_sha256":pcm_hash,"input_seconds":duration,"output_seconds":len(audio)/RATE,
         "target_tokens":len(tokens)-prefix_count,"token_sha256":h,"token_ids":tokens,"final_eos":final_eos,
         "reference_token_match":h==REFERENCE_TOKENS if pcm_hash==REFERENCE_PCM and args.schedule==0 else None,
-        "acoustic_units":unit_count,"waveform_samples":len(audio),"waveform_rms":float(np.sqrt(np.mean(audio**2))) if len(audio) else 0.,
+        "acoustic_units":unit_count,"unit_sha256":hashlib.sha256(np.asarray(unit_ids,dtype="<i8").tobytes()).hexdigest(),
+        "waveform_samples":len(audio),"waveform_rms":float(np.sqrt(np.mean(audio**2))) if len(audio) else 0.,
         "schedule_frames":args.schedule,"first_audio":first,"verify_seconds":verify_seconds,"initial_load_seconds":initial_load,
         "initial_load_by_model":sessions.load_log,"processing_seconds":compute,"processing_rtf":compute/duration,"final_close_seconds":close,
         "peak_process_rss_mib":rss_peak(),"stage_seconds":stage,"encoder_calls":encoder_calls,"decoder_calls":decoder_calls,
