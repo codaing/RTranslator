@@ -1,5 +1,5 @@
 // Direct NNAPI precision capability probe. No TFLite, ORT or model package.
-#include <NeuralNetworks.h>
+#include <android/NeuralNetworks.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
