@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
-#include <thread>
 #include <vector>
 #if defined(__aarch64__)
 #include <arm_neon.h>
@@ -99,6 +98,32 @@ struct Kernel {
     }
 #endif
 
+    struct Best { float score=-std::numeric_limits<float>::infinity(); int64_t index=0; bool finite=true; };
+    struct WorkData {
+        Kernel* kernel;
+        const float* xf;
+        const Ort::Float16_t* xh;
+        std::vector<Best>* best;
+        int64_t worker_count;
+    };
+    static void run_chunk(void* raw,size_t worker) {
+        auto& data=*static_cast<WorkData*>(raw);
+        Kernel& self=*data.kernel;
+        int64_t id=static_cast<int64_t>(worker);
+        int64_t begin=self.vocab*id/data.worker_count;
+        int64_t end=self.vocab*(id+1)/data.worker_count;
+        Best local;
+        for(int64_t row=begin;row<end;++row) {
+            float score;
+            if constexpr (HalfActivation) score=dot_row(self.weights+row*self.dim,data.xh,self.dim);
+            else score=dot_row(self.weights+row*self.dim,data.xf,self.dim);
+            if(self.round_fp16)score=Ort::Float16_t(score).ToFloat();
+            if(!std::isfinite(score)){local.finite=false;break;}
+            if(score>local.score){local.score=score;local.index=row;}
+        }
+        (*data.best)[worker]=local;
+    }
+
     OrtStatusPtr ComputeV2(OrtKernelContext* raw) noexcept {
         try {
             Ort::KernelContext ctx(raw);
@@ -121,29 +146,10 @@ struct Kernel {
             }
 
             const int64_t worker_count=std::min<int64_t>(threads,vocab);
-            struct Best { float score=-std::numeric_limits<float>::infinity(); int64_t index=0; bool finite=true; };
             std::vector<Best> best(static_cast<size_t>(worker_count));
-            auto work=[&](int64_t worker) {
-                int64_t begin=vocab*worker/worker_count;
-                int64_t end=vocab*(worker+1)/worker_count;
-                Best local;
-                for(int64_t row=begin;row<end;++row) {
-                    float score;
-                    if constexpr (HalfActivation) score=dot_row(weights+row*dim,xh,dim);
-                    else score=dot_row(weights+row*dim,xf,dim);
-                    if(round_fp16)score=Ort::Float16_t(score).ToFloat();
-                    if(!std::isfinite(score)){local.finite=false;break;}
-                    if(score>local.score){local.score=score;local.index=row;}
-                }
-                best[static_cast<size_t>(worker)]=local;
-            };
-
-            std::vector<std::thread> pool;
-            pool.reserve(static_cast<size_t>(worker_count-1));
-            for(int64_t worker=1;worker<worker_count;++worker)
-                pool.emplace_back(work,worker);
-            work(0);
-            for(auto& thread:pool)thread.join();
+            WorkData data{this,xf,xh,&best,worker_count};
+            ctx.ParallelFor(&Kernel::run_chunk,static_cast<size_t>(worker_count),
+                            static_cast<size_t>(worker_count),&data);
 
             float score=-std::numeric_limits<float>::infinity();
             int64_t token=0;
