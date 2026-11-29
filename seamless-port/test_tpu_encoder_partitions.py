@@ -1,4 +1,7 @@
 import unittest
+from unittest.mock import patch
+import tempfile
+import json
 import numpy as np
 import onnx
 from onnx import helper as h,numpy_helper as nh,TensorProto as T
@@ -8,7 +11,7 @@ except ModuleNotFoundError as exc:
     if exc.name != "tensorflow":
         raise
     raise unittest.SkipTest("TensorFlow-specific tests run in the pinned converter workflow") from exc
-from tpu_encoder_partitions import lower,plan,make_module,quantize,invoke
+from tpu_encoder_partitions import lower,plan,make_module,quantize,invoke,run
 from pathlib import Path
 
 class TestLower(unittest.TestCase):
@@ -66,6 +69,40 @@ class TestLower(unittest.TestCase):
                 self.assertGreater(types.get("FULLY_CONNECTED/fp32",0),0)
                 if profile=="fp16-weights":self.assertGreater(storage.get("float16",0),0)
                 np.testing.assert_allclose(y["encoded"],x["fbank"]@w,rtol=.002,atol=.002)
+
+    def test_chain_artifact_names(self):
+        # Real exported activation names can be absolute-looking paths.
+        # Neither those names nor the final output name may replace the
+        # deterministic partition filename when pruning live activations.
+        w=np.eye(4,dtype=np.float32)
+        mid="/speech_encoder/inner/layers.1/Add_1_output_0"
+        graph=h.make_graph([
+            h.make_node("MatMul",["fbank","w"],[mid]),
+            h.make_node("MatMul",[mid,"w"],["encoded"])],"chain",
+            [h.make_tensor_value_info("fbank",T.FLOAT,[1,4])],
+            [h.make_tensor_value_info("encoded",T.FLOAT,[1,4])],
+            [nh.from_array(w,name="w")])
+        model=h.make_model(graph)
+        x=np.arange(4,dtype=np.float32).reshape(1,4)
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory); path=root/"encoder.onnx"
+            onnx.save(model,str(path))
+            np.save(root/"calibration.npy",x)
+            np.save(root/"test.npy",x)
+            np.save(root/"reference.npy",x)
+            with patch("tpu_encoder_partitions.plan",side_effect=lambda g:plan(g,limit=64)):
+                run(path,root,"fp32")
+            candidate=root/"partition-candidate"
+            manifest=json.loads((candidate/"manifest.json").read_text())
+            self.assertTrue(manifest["host_screen_pass"])
+            self.assertEqual([r["file"] for r in manifest["partitions"]],
+                             ["encoder-part-00.tflite","encoder-part-01.tflite"])
+            for row in manifest["partitions"]:
+                self.assertTrue((candidate/row["file"]).is_file())
+                io=json.loads((candidate/row["io_manifest"]).read_text())
+                for entry in io["inputs"]+io["outputs"]:
+                    self.assertTrue((candidate/entry["file"]).is_file())
+            np.testing.assert_allclose(np.load(candidate/"host-candidate-output.npy"),x)
 
     def test_int16x8_dense(self):
         w=np.arange(64,dtype=np.float32).reshape(8,8)/64

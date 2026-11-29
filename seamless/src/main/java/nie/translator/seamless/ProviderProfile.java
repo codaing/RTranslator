@@ -28,11 +28,14 @@ final class ProviderProfile {
             File file=null;
             try{
                 file=new File(entry.getValue().endProfiling());
-                Map<String,long[]> counts=summarize(file);
+                TraceSummary summary=readTrace(file);
+                Map<String,long[]> counts=summary.providers;
                 if(counts.isEmpty())out.append("no provider-tagged node events; placement unverified");
                 for(Map.Entry<String,long[]> row:counts.entrySet()){
                     out.append(String.format(Locale.US,"%s %d events / %.3f s; ",row.getKey(),row.getValue()[0],row.getValue()[1]/1e6));
                 }
+                appendTop(out,"operator types by provider",summary.operators,12);
+                appendTop(out,"individual hot nodes",summary.nodes,16);
             }catch(Exception e){out.append("trace unavailable: ").append(e.getMessage());}
             finally{if(file!=null&&directory.equals(file.getParentFile()))file.delete();}
         }
@@ -40,12 +43,28 @@ final class ProviderProfile {
         report=out.toString();
         return report;
     }
-    static Map<String,long[]> summarize(File file)throws IOException{
-        Map<String,long[]> counts=new TreeMap<>();
+    private static final class TraceSummary {
+        final Map<String,long[]> providers=new TreeMap<>(),operators=new TreeMap<>(),nodes=new TreeMap<>();
+    }
+    private static void add(Map<String,long[]> map,String key,long duration){
+        long[] c=map.computeIfAbsent(key,k->new long[2]);c[0]++;c[1]+=duration;
+    }
+    private static void appendTop(StringBuilder out,String title,Map<String,long[]> counts,int limit){
+        List<Map.Entry<String,long[]>> ranked=new ArrayList<>(counts.entrySet());
+        ranked.sort((a,b)->Long.compare(b.getValue()[1],a.getValue()[1]));
+        out.append("\n  ").append(title).append(" (summed event times):");
+        for(int i=0;i<Math.min(limit,ranked.size());i++){
+            Map.Entry<String,long[]> row=ranked.get(i);
+            out.append(String.format(Locale.US,"\n    %s: %d events / %.3f s",row.getKey(),row.getValue()[0],row.getValue()[1]/1e6));
+        }
+    }
+    static Map<String,long[]> summarize(File file)throws IOException{return readTrace(file).providers;}
+    private static TraceSummary readTrace(File file)throws IOException{
+        TraceSummary summary=new TraceSummary();
         try(JsonReader r=new JsonReader(new BufferedReader(new FileReader(file)))){
             r.beginArray();
             while(r.hasNext()){
-                String category="",name="",provider="";
+                String category="",name="",provider="",operator="";
                 long duration=0;
                 r.beginObject();
                 while(r.hasNext()){
@@ -58,7 +77,9 @@ final class ProviderProfile {
                             if(r.peek()!=JsonToken.BEGIN_OBJECT){r.skipValue();break;}
                             r.beginObject();
                             while(r.hasNext()){
-                                if(r.nextName().equals("provider")&&r.peek()==JsonToken.STRING)provider=r.nextString();
+                                String arg=r.nextName();
+                                if(arg.equals("provider")&&r.peek()==JsonToken.STRING)provider=r.nextString();
+                                else if(arg.equals("op_name")&&r.peek()==JsonToken.STRING)operator=r.nextString();
                                 else r.skipValue();
                             }
                             r.endObject();break;
@@ -67,12 +88,13 @@ final class ProviderProfile {
                 }
                 r.endObject();
                 if(category.equals("Node")&&name.endsWith("_kernel_time")&&!provider.isEmpty()&&duration>=0){
-                    long[] c=counts.computeIfAbsent(provider,k->new long[2]);
-                    c[0]++;c[1]+=duration;
+                    add(summary.providers,provider,duration);
+                    add(summary.operators,provider+" / "+(operator.isEmpty()?"unknown":operator),duration);
+                    add(summary.nodes,provider+" / "+name,duration);
                 }
             }
             r.endArray();
         }
-        return counts;
+        return summary;
     }
 }

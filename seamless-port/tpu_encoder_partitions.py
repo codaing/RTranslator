@@ -284,30 +284,30 @@ def run(path,report,profile="int8"):
             tf.keras.backend.clear_session()
             block=make_module(nodes[start:end],ins,outs,weights,path.parent,samples[-1])
             blob=quantize(block,samples[:-1],ins,profile)
-            name=f"encoder-part-{i:02d}.tflite"
-            q,elapsed,ops,types,storage=invoke(blob,quantized,ins,outs,profile,True,candidate/Path(name).stem)
+            filename=f"encoder-part-{i:02d}.tflite"
+            q,elapsed,ops,types,storage=invoke(blob,quantized,ins,outs,profile,True,candidate/Path(filename).stem)
             local,_,_=invoke(blob,samples[-1],ins,outs,profile)
             quantized.update(q)
             for v in samples:
                 y=block.run(*(tf.convert_to_tensor(v[n]) for n in ins))
                 v.update({n:t.numpy() for n,t in zip(outs,y)})
-                for name in list(v):
-                    if name not in live:del v[name]
-            for name in list(quantized):
-                if name not in live:del quantized[name]
+                for activation in list(v):
+                    if activation not in live:del v[activation]
+            for activation in list(quantized):
+                if activation not in live:del quantized[activation]
             def error(a,b):
                 if a.shape!=b.shape or not np.isfinite(a).all():raise ValueError("invalid block output")
                 return float(np.linalg.norm(a.astype(np.float64)-b)/max(np.linalg.norm(b.astype(np.float64)),1e-12))
             local_nrms={n:error(local[n],samples[-1][n]) for n in outs}
             chained_nrms={n:error(quantized[n],samples[-1][n]) for n in outs}
             print("block error",json.dumps({"partition":i,"local_nrms":local_nrms,"chained_nrms":chained_nrms,"linear_types":types}),flush=True)
-            (candidate/name).write_bytes(blob)
-            rows.append({"file":name,"node_range":[start,end],"input_names":ins,"output_names":outs,
+            (candidate/filename).write_bytes(blob)
+            rows.append({"file":filename,"node_range":[start,end],"input_names":ins,"output_names":outs,
                          "input_signature":["input_"+str(j) for j in range(len(ins))],
                          "output_signature":["output_"+str(j) for j in range(len(outs))],
                          "live_after":sorted(live),"bytes":len(blob),"host_cpu_seconds":elapsed,"operators":ops,
                          "linear_kernel_types":types,"tensor_dtype_counts":storage,
-                         "io_manifest":Path(name).stem+".io.json",
+                         "io_manifest":Path(filename).stem+".io.json",
                          "local_nrms":local_nrms,"chained_nrms":chained_nrms})
             del blob,block;gc.collect()
         def nrms(y):
