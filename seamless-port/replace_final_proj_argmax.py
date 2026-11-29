@@ -115,7 +115,7 @@ def transform(model):
 
     removable_weight_nodes = set()
     allowed_weight_uses = {matmul.name}
-    for node in reversed(weight_chain):
+    for node in weight_chain:
         if all(all(use.name in allowed_weight_uses for use in consumers.get(output, []))
                for output in node.output):
             removable_weight_nodes.add(node.name)
