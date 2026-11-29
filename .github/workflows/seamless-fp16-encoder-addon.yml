@@ -1,0 +1,31 @@
+name: Package verified FP16 encoder add-on
+on:
+  push:
+    branches: [seamless-streaming]
+    paths:
+      - 'seamless-port/pack_fp16_encoder_addon.py'
+      - '.github/workflows/seamless-fp16-encoder-addon.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  addon:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: full-encoder-fp16-weights-device-candidate-EXPERIMENTAL
+          run-id: '46221426616'
+          github-token: ${{ github.token }}
+          path: encoder-candidate
+      - name: Reuse verified models and hash the flat add-on
+        run: python3 seamless-port/pack_fp16_encoder_addon.py encoder-candidate seamless-encoder-fp16-addon.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Seamless-FP16-encoder-addon-EXPERIMENTAL
+          path: seamless-encoder-fp16-addon.zip
+          compression-level: 0
+          retention-days: 7

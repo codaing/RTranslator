@@ -26,7 +26,8 @@ enum GpuTuning {
     NNAPI_RELAXED_ENCODER(1,"NNAPI relaxed FP16: encoder"),
     NNAPI_RELAXED_SYNTHESIS(12,"NNAPI relaxed FP16: acoustic units + vocoder"),
     NNAPI_RELAXED_ALL(15,"NNAPI relaxed FP16: all stages"),
-    DIRECT_TPU_FFN(0,"Direct FP16 TPU: 2 decoder FFNs (experimental)");
+    DIRECT_TPU_FFN(0,"Direct FP16 TPU: 2 decoder FFNs (experimental)"),
+    FP16_ENCODER_CHAIN(0,"FP16-weight encoder chain: named TPU (EOF-only experimental)");
     private final int mask;
     private final String label;
     GpuTuning(int mask,String label){this.mask=mask;this.label=label;}
@@ -47,7 +48,7 @@ enum GpuTuning {
     }
     void requireAvailable(){
         if(this==DIRECT_TPU_FFN){TpuFfnRuntime.requireAvailable();return;}
-        if(this==CPU_LOW_MEMORY||this==CPU_STAGED)return;
+        if(this==CPU_LOW_MEMORY||this==CPU_STAGED||this==FP16_ENCODER_CHAIN)return;
         if(isNnapi()){
             if(!OrtEnvironment.getAvailableProviders().toString().contains("NNAPI"))
                 throw new IllegalStateException("NNAPI is not available in this Android runtime");

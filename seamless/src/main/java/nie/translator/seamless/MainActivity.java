@@ -26,13 +26,14 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private static final int REQUEST_MODEL_ZIP = 1;
     private static final int REQUEST_WAV = 2;
+    private static final int REQUEST_FP16_ENCODER = 3;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private TextView modelInfo;
     private TextView wavInfo;
     private TextView status;
     private TextView reportView;
-    private Button importModels;
+    private Button importModels,importEncoder;
     private Button chooseWav;
     private Button runBenchmark;
     private Button autoBenchmark;
@@ -44,7 +45,7 @@ public final class MainActivity extends Activity {
     private CheckBox traceProviders;
     private GpuTuning[] HARDWARE={GpuTuning.CPU,GpuTuning.CPU_LOW_MEMORY,GpuTuning.CPU_STAGED,GpuTuning.NNAPI_ALL,GpuTuning.NNAPI_ENCODER,GpuTuning.NNAPI_DECODER,GpuTuning.NNAPI_SYNTHESIS,
             GpuTuning.NNAPI_RELAXED_DECODER,GpuTuning.NNAPI_RELAXED_ENCODER,
-            GpuTuning.NNAPI_RELAXED_SYNTHESIS,GpuTuning.NNAPI_RELAXED_ALL};
+            GpuTuning.NNAPI_RELAXED_SYNTHESIS,GpuTuning.NNAPI_RELAXED_ALL,GpuTuning.FP16_ENCODER_CHAIN};
 
     private Uri selectedWav;
     private String selectedWavName;
@@ -102,6 +103,14 @@ public final class MainActivity extends Activity {
         importModels.setText("Import model package (.zip)");
         panel.addView(importModels);
         importModels.setOnClickListener(v -> openModelPicker());
+        importEncoder=new Button(this);
+        importEncoder.setText("Import FP16 encoder add-on (.zip)");
+        panel.addView(importEncoder);
+        importEncoder.setOnClickListener(v -> {
+            Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.setType("*/*");intent.addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(intent,REQUEST_FP16_ENCODER);
+        });
 
         TextView wavTitle = new TextView(this);
         wavTitle.setText("2. Audio fixture");
@@ -226,6 +235,8 @@ public final class MainActivity extends Activity {
             refreshUi();
         } else if (request == REQUEST_MODEL_ZIP) {
             importModel(uri);
+        } else if(request==REQUEST_FP16_ENCODER){
+            importEncoder(uri);
         }
     }
 
@@ -260,6 +271,20 @@ public final class MainActivity extends Activity {
                 status.setText(result);
                 refreshUi();
             });
+        });
+    }
+
+    private void importEncoder(Uri uri){
+        busy=true;refreshUi();status.setText("Importing FP16 encoder add-on; base model is unchanged.");
+        worker.execute(()->{
+            String message;
+            try(InputStream in=getContentResolver().openInputStream(uri)){
+                if(in==null)throw new IOException("Cannot open add-on ZIP");
+                Fp16Encoder.importZip(in,modelDir());
+                message="FP16 encoder add-on imported and SHA-256 verified.";
+            }catch(Exception|OutOfMemoryError e){message="Encoder add-on import failed: "+e;}
+            final String result=message;
+            runOnUiThread(()->{busy=false;status.setText(result);refreshUi();});
         });
     }
 
@@ -377,7 +402,7 @@ public final class MainActivity extends Activity {
     private void refreshUi() {
         boolean modelReady = ModelPack.present(modelDir());
         modelInfo.setText(modelReady
-                ? "Model package ready · " + formatMiB(directoryBytes(modelDir()))
+                ? "Model package ready · " + formatMiB(directoryBytes(modelDir())) + (Fp16Encoder.present(modelDir())?" · FP16 encoder add-on ready":"")
                 : "No model package imported. Select the verified model ZIP first.");
         wavInfo.setText(selectedWav == null
                 ? "No WAV selected."
@@ -387,6 +412,7 @@ public final class MainActivity extends Activity {
         hardware.setEnabled(!busy);
         traceProviders.setEnabled(!busy);
         importModels.setEnabled(!busy);
+        importEncoder.setEnabled(!busy);
         chooseWav.setEnabled(!busy);
         runBenchmark.setEnabled(!busy && modelReady && selectedWav != null);
         autoBenchmark.setEnabled(!busy && modelReady && selectedWav != null);

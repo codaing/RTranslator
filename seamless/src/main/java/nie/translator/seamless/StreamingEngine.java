@@ -11,6 +11,7 @@ final class StreamingEngine implements AutoCloseable {
     static final int MAX_FRAMES=6000, MIN_FRAMES=192, UPDATE_INTERVAL_FRAMES=64, MAX_TOKENS=100;
     private final OrtEnvironment env=OrtEnvironment.getEnvironment();
     private OrtSession encoder,decoder,units,projection;
+    private Fp16Encoder fp16Encoder;
     private EnglishUnitVocoder vocoder;
     private final TokenMetadata tokens;
     private DecoderCache.Layout cacheLayout;
@@ -34,6 +35,7 @@ final class StreamingEngine implements AutoCloseable {
     String providerReport(){
         String report=providerProfile==null?"Provider tracing: off":providerProfile.finish();
         if(gpu==GpuTuning.DIRECT_TPU_FFN)return report+"\n"+TpuFfnRuntime.report();
+        if(fp16Encoder!=null)report+="\n"+fp16Encoder.report();
         if(staged||lowMemory)report+="\n"+TpuFfnRuntime.memoryReport();
         if(staged)report+="\nStaged session lifecycle (included in processing RTF): load "+
             String.format(Locale.US,"%.3f s | release %.3f s",stagedLoadNanos/1e9,stagedCloseNanos/1e9)+
@@ -92,7 +94,10 @@ final class StreamingEngine implements AutoCloseable {
         tokens=new TokenMetadata(new File(dir,"tokenizer.json"));
         for(long x:tokens.prefix)accepted.add(x);
         try{
-            encoder=open(dir,"encoder.int8.onnx");
+            if(gpu==GpuTuning.FP16_ENCODER_CHAIN){
+                if(!projectedModel||updateFrames!=0||adaptive)throw new IllegalArgumentException("FP16 encoder chain requires projected model and EOF-only");
+                fp16Encoder=new Fp16Encoder(dir,executionProfile.encoderThreads);
+            }else encoder=open(dir,"encoder.int8.onnx");
             tpuMemory("after encoder load");
             if(staged){
                 // Only the encoder is resident at initialization.
@@ -228,9 +233,12 @@ final class StreamingEngine implements AutoCloseable {
         lastFrameCount=count;
         float[][][] encoded;
         long encoderStart=System.nanoTime();
-        try(OnnxTensor x=OnnxTensor.createTensor(env,new float[][][]{frames.subList(0,count).toArray(new float[0][])});
-            OrtSession.Result r=encoder.run(Collections.singletonMap("fbank",x))){
-            encoded=(float[][][])value(r,"encoded");
+        try{
+            if(fp16Encoder!=null)encoded=fp16Encoder.run(frames,count);
+            else try(OnnxTensor x=OnnxTensor.createTensor(env,new float[][][]{frames.subList(0,count).toArray(new float[0][])});
+                    OrtSession.Result r=encoder.run(Collections.singletonMap("fbank",x))){
+                encoded=(float[][][])value(r,"encoded");
+            }
         }finally{stats.add(StageStats.ENCODER,encoderStart,count);}
         if(staged){
             // Encoder result is already copied into Java; no native tensor
@@ -337,7 +345,7 @@ final class StreamingEngine implements AutoCloseable {
     @Override public void close()throws Exception{
         Exception first=null;
         if(providerProfile!=null)providerProfile.finish();
-        for(AutoCloseable c:new AutoCloseable[]{vocoder,units,decoder,tpuOptions,projection,encoder})if(c!=null)try{c.close();}catch(Exception e){if(first==null)first=e;}
+        for(AutoCloseable c:new AutoCloseable[]{vocoder,units,decoder,tpuOptions,projection,encoder,fp16Encoder})if(c!=null)try{c.close();}catch(Exception e){if(first==null)first=e;}
         if(first!=null)throw first;
     }
 }

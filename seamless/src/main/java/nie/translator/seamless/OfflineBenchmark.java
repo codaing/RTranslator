@@ -79,6 +79,10 @@ final class OfflineBenchmark {
 
         String audioHash = sha256Pcm16(samples);
         String modelHash = sha256File(new File(dir, "sha256.json"));
+        if(gpu==GpuTuning.FP16_ENCODER_CHAIN){
+            Fp16Encoder.checkInput(samples.length,updateFrames,modelHash);
+            if(!Fp16Encoder.present(dir))throw new IOException("Import the FP16 encoder add-on ZIP first");
+        }
         status.report("Benchmark: loading real model sessions…");
 
         String conditionsBeforeLoad=DeviceDiagnostics.snapshot("before model load");
