@@ -135,16 +135,21 @@ def emit(*args):
 class Sessions:
     def __init__(self, directory, args, output, stage):
         self.directory=directory;self.args=args;self.output=output;self.stage=stage
-        self.loaded={}; self.placement={}; self.profiles={}; self.load_log={}
+        self.loaded={}; self.placement={}; self.profiles={}; self.load_log={}; self.thread_policy={}
     def open(self,name):
         if name in self.loaded:return self.loaded[name]
         t=time.perf_counter()
         opts=ort.SessionOptions()
         opts.intra_op_num_threads=self.args.threads
         opts.inter_op_num_threads=1
-        # Keep the active session's workers fast, but stop every inactive
-        # persistent session pool from spinning between Run() calls.
-        opts.add_session_config_entry("session.force_spinning_stop_between_runs","1")
+        # Stop infrequently used model pools between stages. The cached-step
+        # decoder is called once per generated token, so keep its workers hot
+        # across that autoregressive loop.
+        if name != DEC:
+            opts.add_session_config_entry("session.force_spinning_stop_between_runs","1")
+            self.thread_policy[name]="stop-between-runs"
+        else:
+            self.thread_policy[name]="hot-token-loop"
         if self.args.quiet:
             opts.add_session_config_entry("session.intra_op.allow_spinning","0")
             opts.add_session_config_entry("session.inter_op.allow_spinning","0")
@@ -305,7 +310,7 @@ def run(args):
         "architecture":platform.machine(),"platform":platform.platform(),"ort":ort.__version__,"available_providers":ort.get_available_providers(),
         "requested_provider":args.provider,"coreml_compute_units":args.compute_units,"registered_providers":sessions.placement,
         "provider_note":"Registered EPs do not establish actual placement; trace shows ORT EP assignment, not internal Core ML ANE/GPU placement.",
-        "lifecycle":args.lifecycle,"threads":args.threads,"quiet":args.quiet,"force_spinning_stop_between_runs":True,"trace":args.trace,
+        "lifecycle":args.lifecycle,"threads":args.threads,"quiet":args.quiet,"force_spinning_stop_between_runs":[n for n in sessions.thread_policy if n != DEC],"trace":args.trace,
         "model_manifest_sha256":model_hash,"pcm_sha256":pcm_hash,"input_seconds":duration,"output_seconds":len(audio)/RATE,
         "target_tokens":len(tokens)-prefix_count,"token_sha256":h,"token_ids":tokens,"final_eos":final_eos,
         "reference_token_match":h==REFERENCE_TOKENS if pcm_hash==REFERENCE_PCM and args.schedule==0 else None,
