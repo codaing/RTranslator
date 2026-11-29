@@ -16,10 +16,10 @@ public class RuntimeTest {
         File trace=File.createTempFile("decoder-profile-",".json",target.getCacheDir());
         try{
             String json="["+
-                "{\\"cat\\":\\"Node\\",\\"name\\":\\"MatMul_1_kernel_time\\",\\"dur\\":1200,\\"args\\":{\\"provider\\":\\"CPUExecutionProvider\\",\\"op_name\\":\\"MatMul\\"}},"+
-                "{\\"cat\\":\\"Node\\",\\"name\\":\\"MatMul_2_kernel_time\\",\\"dur\\":800,\\"args\\":{\\"provider\\":\\"CPUExecutionProvider\\",\\"op_name\\":\\"MatMul\\"}},"+
-                "{\\"cat\\":\\"Node\\",\\"name\\":\\"Softmax_1_kernel_time\\",\\"dur\\":500,\\"args\\":{\\"provider\\":\\"CPUExecutionProvider\\",\\"op_name\\":\\"Softmax\\"}},"+
-                "{\\"cat\\":\\"Node\\",\\"name\\":\\"not_a_kernel\\",\\"dur\\":9000,\\"args\\":{\\"provider\\":\\"CPUExecutionProvider\\",\\"op_name\\":\\"Add\\"}}]";
+                "{\"cat\":\"Node\",\"name\":\"MatMul_1_kernel_time\",\"dur\":1200,\"args\":{\"provider\":\"CPUExecutionProvider\",\"op_name\":\"MatMul\"}},"+
+                "{\"cat\":\"Node\",\"name\":\"MatMul_2_kernel_time\",\"dur\":800,\"args\":{\"provider\":\"CPUExecutionProvider\",\"op_name\":\"MatMul\"}},"+
+                "{\"cat\":\"Node\",\"name\":\"Softmax_1_kernel_time\",\"dur\":500,\"args\":{\"provider\":\"CPUExecutionProvider\",\"op_name\":\"Softmax\"}},"+
+                "{\"cat\":\"Node\",\"name\":\"not_a_kernel\",\"dur\":9000,\"args\":{\"provider\":\"CPUExecutionProvider\",\"op_name\":\"Add\"}}]";
             try(FileOutputStream out=new FileOutputStream(trace)){out.write(json.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
             java.util.Map<String,long[]> totals=ProviderProfile.summarize(trace);
             assertEquals(1,totals.size());
