@@ -73,19 +73,28 @@ final class StreamingEngine implements AutoCloseable {
         for(long x:tokens.prefix)accepted.add(x);
         try{
             encoder=open(dir,"encoder.int8.onnx");
+            tpuMemory("after encoder load");
             if(ModelPack.incremental(dir)){
                 cacheLayout=new DecoderCache.Layout(dir);
                 if(ModelPack.projected(dir)){
                     projection=open(dir,DecoderCache.SOURCE);
+                    tpuMemory("after source projection load");
                     decoder=open(dir,DecoderCache.STEP);
+                    tpuMemory("after decoder load");
                 }else decoder=open(dir,DecoderCache.GRAPH);
                 cacheLayout.check(decoder,projection);
             }else decoder=open(dir,"decoder.int8.onnx");
             units=open(dir,"units.onnx");
+            tpuMemory("after acoustic unit load");
             vocoder=new EnglishUnitVocoder(new File(dir,"vocoder.onnx").getAbsolutePath(),quietCpu,gpu,providerProfile);
+            tpuMemory("after vocoder load");
         }catch(Exception|OutOfMemoryError e){try{close();}catch(Exception ignored){}throw e;}
     }
+    private void tpuMemory(String stage){
+        if(gpu==GpuTuning.DIRECT_TPU_FFN)TpuFfnRuntime.checkMemory(stage);
+    }
     private OrtSession open(File dir,String name)throws Exception{
+        tpuMemory("before "+name);
         if(gpu==GpuTuning.DIRECT_TPU_FFN&&name.equals(DecoderCache.STEP)){
             tpuOptions=new OrtSession.SessionOptions();
             tpuOptions.setIntraOpNumThreads(4);tpuOptions.setInterOpNumThreads(1);
@@ -166,6 +175,7 @@ final class StreamingEngine implements AutoCloseable {
         }finally{stats.add(StageStats.PROJECTION,started,encoded[0].length);}
     }
     void push(short[] pcm,boolean finished,Sink sink)throws Exception{
+        tpuMemory("before source update");
         long fbankStart=System.nanoTime();
         boundary.observe(pcm);
         frames.addAll(fbank.push(pcm));

@@ -1,4 +1,4 @@
-"""Replace exactly the verified 24 FFN cores with one typed custom op per layer.
+"""Bounded-memory diagnostic: replace only two verified FFN cores.
 
 Keep original external weight offsets and original graph I/O. No weight copies,
 no change to attention, cache, residual connections or token scheduling.
@@ -44,7 +44,8 @@ def replace(model):
     def other(add,value):
         if len(add.input)!=2 or value not in add.input:raise ValueError("bias dependency")
         return next(n for n in add.input if n!=value)
-    for i in range(24):
+    # Leave all other FFNs on their original CPU path.
+    for i in (0,12):
         prefix=f"/text_decoder/layers.{i}/ffn/"
         names=[prefix+s for s in ("inner_proj/MatMul","inner_proj/Add","inner_activation/Relu","output_proj/MatMul","output_proj/Add")]
         a,b,c,d,e=[nodes[n] for n in names]
@@ -76,7 +77,7 @@ def main(directory,out):
     shutil.copyfile(target,out/target.name)
     meta={"ffns":count,"model_manifest_sha256":sha(directory/"sha256.json"),
           "original_graph_sha256":sha(original),"patched_graph_sha256":sha(target),
-          "scope":"experimental direct FP16 FFN; original weights, attention and cache retained"}
+          "layers":[0,12],"scope":"two-layer bounded TPU diagnostic; remaining 22 FFNs unchanged"}
     (out/"decoder-tpu-ffn.json").write_text(json.dumps(meta,indent=2)+"\n")
     print(json.dumps(meta),flush=True)
     target.unlink()

@@ -1,6 +1,7 @@
 package nie.translator.seamless;
 
 import android.content.Context;
+import android.app.ActivityManager;
 import ai.onnxruntime.*;
 import java.io.*;
 import java.security.MessageDigest;
@@ -12,6 +13,17 @@ final class TpuFfnRuntime {
     private static Context context;
     private static final String GRAPH="decoder-tpu-ffn.onnx", META="decoder-tpu-ffn.json";
     private static boolean loaded;
+    private static long minAvailableBytes=Long.MAX_VALUE;
+    static void checkMemory(String stage){
+        ActivityManager manager=(ActivityManager)context.getSystemService(Context.ACTIVITY_SERVICE);
+        if(manager==null)throw new IllegalStateException("TPU memory guard unavailable");
+        ActivityManager.MemoryInfo memory=new ActivityManager.MemoryInfo();
+        manager.getMemoryInfo(memory);
+        minAvailableBytes=Math.min(minAvailableBytes,memory.availMem);
+        android.util.Log.i("SeamlessTPU","Memory "+stage+": available="+(memory.availMem>>20)+" MiB, lowMemory="+memory.lowMemory);
+        if(memory.lowMemory||memory.availMem<Math.max(2L*1024*1024*1024,memory.threshold))
+            throw new IllegalStateException("TPU memory guard: "+stage+" has "+(memory.availMem>>20)+" MiB available; stopping to protect system");
+    }
     static void configure(Context c){context=c.getApplicationContext();}
     static boolean available(){
         if(context==null||android.os.Build.VERSION.SDK_INT<30)return false;
@@ -25,6 +37,8 @@ final class TpuFfnRuntime {
     static synchronized void reset(){
         requireAvailable();
         if(!loaded){System.load(new File(context.getApplicationInfo().nativeLibraryDir,"libseamless_tpu_ffn.so").getAbsolutePath());loaded=true;}
+        minAvailableBytes=Long.MAX_VALUE;
+        checkMemory("before loading sessions");
         resetNative();
     }
     private static String hash(InputStream stream)throws Exception{
@@ -40,7 +54,8 @@ final class TpuFfnRuntime {
             byte[] a=new byte[4096];int n;while((n=in.read(a))!=-1)b.write(a,0,n);
             meta=new JSONObject(b.toString("UTF-8"));
         }
-        if(meta.getInt("ffns")!=24||
+        if(meta.getInt("ffns")!=2||meta.getJSONArray("layers").length()!=2||
+           meta.getJSONArray("layers").getInt(0)!=0||meta.getJSONArray("layers").getInt(1)!=12||
            !meta.getString("model_manifest_sha256").equals(hash(new FileInputStream(new File(dir,"sha256.json"))))||
            !meta.getString("original_graph_sha256").equals(hash(new FileInputStream(new File(dir,DecoderCache.STEP)))))
             throw new IOException("Direct TPU graph requires the exact projected FP16 model package");
@@ -56,7 +71,8 @@ final class TpuFfnRuntime {
             if(!tmp.delete())android.util.Log.w("SeamlessTPU","could not delete temporary graph metadata "+tmp.getName());
         }
     }
-    static String report(){return reportNative();}
+    static String report(){return reportNative()+" | minimum ActivityManager available MiB="+
+        (minAvailableBytes==Long.MAX_VALUE?0:minAvailableBytes>>20);}
     private static native void resetNative();
     private static native String reportNative();
 }
