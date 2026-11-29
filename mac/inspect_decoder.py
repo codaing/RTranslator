@@ -30,8 +30,25 @@ def main():
     for n in graph.node:
         for name in n.input:
             consumers.setdefault(name,[]).append(n)
+    zero=[]
+    for node in graph.node:
+        for name in node.output:
+            value=infos.get(name)
+            if value is not None and value.type.HasField("tensor_type"):
+                dims=shape_of(value)
+                if 0 in dims:
+                    zero.append((node,name,dims))
+    print("\\nZERO-DIMENSION OUTPUTS:",len(zero),flush=True)
+    for node,name,dims in zero[:200]:
+        print("ZERO",node.op_type,node.name,"output",name,"shape",dims,"inputs",list(node.input),flush=True)
+        for input_name in node.input:
+            producer=producers.get(input_name)
+            if input_name in infos:
+                print("  input-shape",input_name,shape_of(infos[input_name]),flush=True)
+            if producer is not None:
+                print("  input-producer",producer.op_type,producer.name,"outputs",list(producer.output),flush=True)
     nodes=[n for n in graph.node if n.op_type=="Pow"]
-    print("Pow node count:",len(nodes),flush=True)
+    print("\\nPow node count:",len(nodes),flush=True)
     for i,n in enumerate(nodes):
         print("\nPOW",i,"name=",n.name,"inputs=",list(n.input),"outputs=",list(n.output),flush=True)
         for name in list(n.input)+list(n.output):

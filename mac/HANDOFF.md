@@ -56,3 +56,10 @@ Mac app: same model folder, 1.wav, One pass: EOF only (not streaming), CPU only 
 
 
 - The first constant-fold attempt reached ONNX graph checking but the checker resolved external tensor data relative to the repository working directory rather than the model directory. The decoder graph references a separate external weights file. The patcher now checks the saved temporary model by its path in the model directory, so external-data locations resolve correctly; the original cache is saved before patching.
+
+
+## Core ML decoder after FP16 Pow fold (2026-11-29)
+
+- Run 46266357104: exact constant-fold patcher succeeded, removing 24 FP16 p_choose_layer Pow nodes. The decoder still failed Core ML MLProgram compilation with Core ML error -14 while building the execution plan. CoreML GetCapability accepted 2,111/2,528 nodes in 99 partitions, but no decoder nodes executed and the session retried on CPU.
+- The CPU and fallback candidate produced exactly identical speech: 64 tokens, 643 acoustic units, 12.86 s output, waveform NRMS 0.0. CPU RTF 10.236, candidate RTF 7.523; candidate is still CPU-only, so this difference is host variability and not an acceleration result. Peak RSS was 4,787 MiB CPU and 4,866 MiB candidate. Core ML session creation added about 119 s before CPU fallback.
+- CoreML EP continued to log unsupported zero-length tensors from many attention Slice outputs (including self-attention, encoder-decoder attention and p_choose_layer across the decoder). This is now the leading compile blocker; the FP16 Pow blocker was successfully removed. The next diagnostic enumerates all zero-dimension outputs and their producer/consumer context from the actual ONNX graph. Official ORT CoreML documentation lists empty Slice as unsupported. Do not continue broad CoreML decoder experiments unless the zero-length graph issue can be safely removed.
