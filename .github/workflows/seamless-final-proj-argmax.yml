@@ -32,7 +32,7 @@ jobs:
         with:
           name: Seamless-projected-FP16-model-pack-EXPERIMENTAL
           run-id: '46083582838'
-          github-token: \${{ github.token }}
+          github-token: ${{ github.token }}
           path: base-artifact
       - name: Extract baseline model and create hard-linked candidate
         run: |
