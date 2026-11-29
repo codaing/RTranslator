@@ -27,6 +27,13 @@ public class RuntimeTest {
         }finally{trace.delete();}
     }
 
+    @Test public void synthesisProviderProfileTargetsOnlyUnitYAndVocoder(){
+        assertEquals(java.util.Arrays.asList("units.onnx","vocoder.onnx"),
+                ProviderProfile.targetsFor(GpuTuning.NNAPI_RELAXED_SYNTHESIS));
+        assertEquals(java.util.Collections.singletonList(DecoderCache.STEP),
+                ProviderProfile.targetsFor(GpuTuning.CPU));
+    }
+
     @Test public void realModelVulkanProjectionMatchesCpuReference() throws Exception {
         // Generic synthetic APKs do not carry the large real-model fixture. The dedicated
         // real-projection workflow embeds it and requires this test to execute and pass.
