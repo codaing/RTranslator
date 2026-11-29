@@ -157,7 +157,7 @@ final class Fp16Encoder implements AutoCloseable {
         this.threads=threads;
     }
 
-    float[][][] run(List<float[]> frames,int count){
+    float[][][] run(List<float[]> frames,int count)throws Exception{
         if(count!=FRAMES)throw new IllegalArgumentException("FP16 encoder input must be 1332 frames");
         input.clear();FloatBuffer f=input.asFloatBuffer();
         for(int i=0;i<count;i++){float[] row=frames.get(i);if(row.length!=80)throw new IllegalArgumentException("filterbank width");f.put(row);}
