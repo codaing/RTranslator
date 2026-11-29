@@ -26,7 +26,7 @@ enum GpuTuning {
     NNAPI_RELAXED_ENCODER(1,"NNAPI relaxed FP16: encoder"),
     NNAPI_RELAXED_SYNTHESIS(12,"NNAPI relaxed FP16: acoustic units + vocoder"),
     NNAPI_RELAXED_ALL(15,"NNAPI relaxed FP16: all stages"),
-    DIRECT_TPU_FFN(0,"Direct FP16 TPU: 2 decoder FFNs (memory-guarded diagnostic)");
+    DIRECT_TPU_FFN(0,"Direct FP16 TPU: 2 decoder FFNs (experimental)");
     private final int mask;
     private final String label;
     GpuTuning(int mask,String label){this.mask=mask;this.label=label;}

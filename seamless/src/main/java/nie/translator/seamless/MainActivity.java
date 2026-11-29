@@ -155,7 +155,7 @@ public final class MainActivity extends Activity {
         runBenchmark.setOnClickListener(v -> runBenchmark());
 
         autoBenchmark = new Button(this);
-        autoBenchmark.setText("Automatic speed sweep — one tap");
+        autoBenchmark.setText("Compare selected hardware with CPU (max 2 runs)");
         panel.addView(autoBenchmark);
         autoBenchmark.setOnClickListener(v -> runAutoBenchmark());
 
@@ -309,9 +309,12 @@ public final class MainActivity extends Activity {
         if (busy || selectedWav == null || !ModelPack.present(modelDir())) return;
         final Uri wav=selectedWav;
         final String wavName=selectedWavName==null?displayName(wav):selectedWavName;
+        final GpuTuning selected=HARDWARE[hardware.getSelectedItemPosition()];
+        final int updateFrames=new int[]{64,256,0}[schedule.getSelectedItemPosition()];
+        final boolean quiet=quietCpu.isChecked();
         busy=true;benchmarkRunning=true;cancelRequested=false;lastReport=null;
-        reportView.setText("Automatic speed sweep running. No temperature action is needed.");
-        status.setText("Preparing automatic speed sweep…");
+        reportView.setText("Focused comparison running (provider tracing off).");
+        status.setText("Preparing focused comparison…");
         refreshUi();
         worker.execute(() -> {
             String result;
@@ -319,16 +322,16 @@ public final class MainActivity extends Activity {
                 result=AutoBenchmark.run(modelDir(),
                         () -> getContentResolver().openInputStream(wav),
                         () -> cancelRequested || closed,this::publishStatus,wavName,
-                        TpuFfnRuntime.available());
+                        selected,updateFrames,quiet);
             } catch(Exception | OutOfMemoryError e) {
-                result="Automatic speed sweep failed or was cancelled:\n"+e;
+                result="Focused comparison failed or was cancelled:\n"+e;
             }
             lastReport=result;
             final String finalResult=result;
             runOnUiThread(() -> {
                 reportView.setText(finalResult);
-                status.setText(finalResult.startsWith("Automatic speed sweep failed")?
-                        "Automatic speed sweep did not complete.":"Automatic speed sweep complete.");
+                status.setText(finalResult.startsWith("Focused comparison failed")?
+                        "Focused comparison did not complete.":"Focused comparison complete.");
                 busy=false;benchmarkRunning=false;refreshUi();
             });
         });

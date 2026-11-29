@@ -181,7 +181,7 @@ final class OfflineBenchmark {
         String report=String.format(Locale.US,
                 "OFFLINE WAV RTF BENCHMARK\n" +
                 "Device: %s | Android %s (SDK %d)\n" +
-                "Runtime: ONNX Runtime Android 1.30.0 | CPU intra-op 4 / inter-op 1\n" +
+                "Runtime: ONNX Runtime Android 1.30.0 | CPU inter-op 1; see actual thread plan below\n" +
                 "Decoder: %s | Requested provider profile: "+gpu+"\n" +
                 "WAV: %s\n" +
                 "Input PCM SHA-256: %s\n" +

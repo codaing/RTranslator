@@ -40,14 +40,10 @@ final class ExecutionProfile {
                 ", units="+synthesisThreads+", vocoder="+vocoderThreads+"]";
     }
 
-    static List<ExecutionProfile> autoCandidates(boolean includeTpu) {
+    static List<ExecutionProfile> comparisonCandidates(GpuTuning selected) {
         ArrayList<ExecutionProfile> profiles=new ArrayList<>();
-        profiles.add(new ExecutionProfile("cpu-4","CPU balanced 4/4/4/4",GpuTuning.CPU,4,4,4,4));
-        profiles.add(new ExecutionProfile("cpu-8-2","CPU encoder-heavy 8/2/4/2",GpuTuning.CPU,8,2,4,2));
-        profiles.add(new ExecutionProfile("cpu-6-1","CPU decoder-light 6/1/2/2",GpuTuning.CPU,6,1,2,2));
-        profiles.add(new ExecutionProfile("cpu-2","CPU compact 2/2/2/2",GpuTuning.CPU,2,2,2,2));
-        if(includeTpu)profiles.add(new ExecutionProfile("tpu-2ffn","FP16 TPU two FFNs 4/4/4/4",
-                GpuTuning.DIRECT_TPU_FFN,4,4,4,4));
+        profiles.add(standard(GpuTuning.CPU));
+        if(selected!=GpuTuning.CPU)profiles.add(standard(selected));
         return Collections.unmodifiableList(profiles);
     }
 }
