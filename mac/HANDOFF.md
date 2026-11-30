@@ -66,3 +66,10 @@ Mac app: same model folder, 1.wav, One pass: EOF only (not streaming), CPU only 
 
 
 - The first zero-dimension ONNX shape-inference pass found only the explicit empty Constant_5; ORT's CoreML EP additionally reports many Slice outputs as shape {0} during its own capability analysis. The follow-up diagnostic now prints decoder Slice inputs and their small Constant parameters to identify which zero-length paths can be eliminated safely.
+
+
+## Native MLX EP screen (2026-11-30)
+
+- Core ML Slice inspection run 46268147298 succeeded. All 288 attention Slice operators were inspected; recurring inputs are Shape vectors, and the explicit empty Constant_5 feeds Reshape. These logs do not establish a safe universal rewrite for dynamic shapes or the empty prefill KV cache. Stop broad Core ML retries.
+- New isolated macOS workflow pins ONNX Runtime 1.31.1 and the upstream onnxruntime-ep-mlx 0.31.0 wheel (macOS ARM64). The plugin can compile ONNX regions directly to MLX without re-exporting or requantizing the model. Existing packaged runtime remains ORT 1.30.0 and does not bundle MLX.
+- First require actual provider-tagged FP16 MatMul events with CPU fallback disabled. Only if this passes, compare CPU versus MLX on the original projected model, on the same ORT version and public WAV, tracing the first two decoder calls only. Require actual decoder MLX node events, exact tokens and acoustic units, waveform samples and NRMS <=2%, and at least 10% lower processing RTF. No physical M1 claim, no change to Android, and no model patch. Hosted Metal availability and large graph support are unverified.
