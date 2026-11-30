@@ -158,8 +158,13 @@ def count_provider_nodes(profiles, model, provider):
     return sum(int(value[0]) for key,value in profiles.get(model,{}).items()
                if key.split("/",1)[0] == provider)
 
+def mlx_targets(provider):
+    if provider=="mlx-decoder":return (DEC,)
+    if provider=="mlx-floating":return (PROJ,DEC,UNIT,VOC)
+    return ()
+
 def coreml_targets(provider):
-    if provider in ("cpu","mlx-decoder"):return ()
+    if provider=="cpu" or mlx_targets(provider):return ()
     if provider=="coreml-encoder":return (ENC,)
     if provider=="coreml-decoder":return (DEC,)
     if provider=="coreml-synthesis":return (UNIT,VOC)
@@ -181,6 +186,7 @@ class Sessions:
         self.loaded={}; self.placement={}; self.provider_options={}; self.profiles={}; self.load_log={}
         self.coreml_errors={}; self.trace_calls={}; self.trace_finished=set()
         self.coreml_target_models=coreml_targets(args.provider)
+        self.mlx_target_models=mlx_targets(args.provider)
         if args.trace_models and not args.trace:raise ValueError("--trace-models requires --trace")
         if args.trace_first_calls<0 or (args.trace_first_calls and not args.trace):
             raise ValueError("--trace-first-calls requires --trace and a nonnegative count")
@@ -192,7 +198,7 @@ class Sessions:
                 raise RuntimeError("This ONNX Runtime build lacks the shared global thread-pool API")
             setter(args.threads,1)
             self.thread_pool_mode="shared-global"
-        if args.provider=="mlx-decoder":
+        if self.mlx_target_models:
             import onnxruntime_ep_mlx
             onnxruntime_ep_mlx.register_execution_provider_library()
     def open(self,name):
@@ -223,7 +229,7 @@ class Sessions:
                 providers=[("CoreMLExecutionProvider",{
                     "ModelFormat":"MLProgram","MLComputeUnits":self.args.compute_units,
                     "RequireStaticInputShapes":"0"}),"CPUExecutionProvider"]
-        wants_mlx=self.args.provider=="mlx-decoder" and name==DEC
+        wants_mlx=name in self.mlx_target_models
         if wants_mlx:providers=["MLXExecutionProvider","CPUExecutionProvider"]
         emit("Loading",name)
         try:
@@ -235,7 +241,7 @@ class Sessions:
             s=ort.InferenceSession(str(self.directory/name),opts,providers=["CPUExecutionProvider"])
         s.disable_fallback()
         if wants_mlx and "MLXExecutionProvider" not in s.get_providers():
-            raise RuntimeError("MLX decoder session did not register the requested provider")
+            raise RuntimeError(f"MLX session did not register the requested provider: {name}")
         if wants_coreml and "CoreMLExecutionProvider" not in s.get_providers():
             self.coreml_errors.setdefault(name,"CoreML EP was not registered on the created session")
         self.loaded[name]=s; self.placement[name]=s.get_providers()
@@ -408,7 +414,7 @@ def run(args):
                                   if key.split("/",1)[0]=="CoreMLExecutionProvider")/1000.0
                                   for name in sessions.coreml_target_models}
     coreml_nodes=sum(coreml_node_events_by_model.values())
-    coreml_placement_valid=None if args.provider in ("cpu","mlx-decoder") else bool(sessions.coreml_target_models) and all(
+    coreml_placement_valid=None if not sessions.coreml_target_models else bool(sessions.coreml_target_models) and all(
         coreml_node_events_by_model[name]>0 for name in sessions.coreml_target_models)
     success=bool(final_eos and len(audio)>0 and np.sqrt(np.mean(audio**2))>1e-5)
     result={"status":"PASS" if success else "FAIL","scope":"offline WAV benchmark; prefix replay is not real microphone streaming",
@@ -420,7 +426,9 @@ def run(args):
         "coreml_session_errors":sessions.coreml_errors,"coreml_placement_valid":coreml_placement_valid,
         "require_coreml_placement":args.require_coreml_placement,
         "mlx_decoder_node_events":count_provider_nodes(sessions.profiles,DEC,"MLXExecutionProvider"),
-        "provider_note":"Node events establish ORT EP assignment only; they do not reveal whether Core ML internally used CPU, GPU or Neural Engine.",
+        "mlx_target_models":list(sessions.mlx_target_models),
+        "mlx_node_events_by_model":{name:count_provider_nodes(sessions.profiles,name,"MLXExecutionProvider") for name in sessions.mlx_target_models},
+        "provider_note":"Node events establish ORT EP assignment only; they do not independently establish physical GPU/ANE execution or total unified-memory use.",
         "lifecycle":args.lifecycle,"threads":args.threads,"quiet":args.quiet,"thread_pool_mode":sessions.thread_pool_mode,
         "trace":bool(sessions.trace_models),"trace_models":sorted(sessions.trace_models),
         "trace_first_calls":args.trace_first_calls,
@@ -447,7 +455,7 @@ def parser():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model");p.add_argument("--wav");p.add_argument("--output")
     p.add_argument("--schedule",type=int,choices=(0,64,256),default=0)
-    p.add_argument("--provider",choices=("cpu","coreml-encoder","coreml-decoder","coreml-synthesis","mlx-decoder"),default="cpu")
+    p.add_argument("--provider",choices=("cpu","coreml-encoder","coreml-decoder","coreml-synthesis","mlx-decoder","mlx-floating"),default="cpu")
     p.add_argument("--compute-units",choices=("ALL","CPUAndGPU","CPUAndNeuralEngine"),default="ALL")
     p.add_argument("--lifecycle",choices=("persistent","staged"),default="persistent")
     p.add_argument("--threads",type=int,choices=range(1,9),default=4)
