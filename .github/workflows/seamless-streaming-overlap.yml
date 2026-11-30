@@ -1,0 +1,63 @@
+name: Bounded streaming encoder and decoder overlap
+on:
+  push:
+    branches: [seamless-streaming]
+    paths:
+      - 'seamless-port/overlap_streaming.py'
+      - 'seamless-port/test_overlap_streaming.py'
+      - '.github/workflows/seamless-streaming-overlap.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: streaming-overlap-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  speech:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install matching runtime and test scheduling
+        run: |
+          python -m pip install 'numpy<2' 'onnx==1.20.1' 'onnxruntime==1.30.0'
+          python -m unittest discover -s seamless-port -p test_overlap_streaming.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: Seamless-projected-FP16-model-pack-EXPERIMENTAL
+          run-id: '46083582838'
+          github-token: ${{ github.token }}
+          path: base-artifact
+      - name: Extract exact unchanged base
+        run: |
+          set -euo pipefail
+          INNER=$(find base-artifact -name 'seamless-projected-fp16-experimental.zip' -print -quit)
+          test -n "$INNER"
+          mkdir -p baseline speech-reports
+          unzip -q "$INNER" -d baseline
+          rm -rf base-artifact
+          echo '155a98d195871cb43d7b4e025033948037c390bec8e6338617ec83c90c015107  baseline/sha256.json' | sha256sum -c -
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare existing real speech fixture
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python seamless-port/audio_fixture.py speech-input
+          mkdir -p java-out
+          javac -d java-out seamless/src/main/java/nie/translator/seamless/StreamingFbank.java seamless-port/FbankCli.java
+          java -cp java-out FbankCli speech-input/mandarin.pcm speech-input/fbank.bin
+      - name: Compare serial and one-ahead streaming pipeline
+        run: python -u seamless-port/overlap_streaming.py compare baseline speech-input/fbank.bin speech-reports
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: streaming-overlap-report
+          path: speech-reports/
+          if-no-files-found: warn
