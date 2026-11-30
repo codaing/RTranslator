@@ -6,6 +6,7 @@ Keep the base files untouched. Screen the full speech pipeline before promotion.
 """
 import argparse
 import collections
+import copy
 import json
 import re
 from pathlib import Path
@@ -30,7 +31,7 @@ def weight(name, producers, initializers, base):
     tensor = initializers[name]
     if tensor.data_type != T.FLOAT16 or len(tensor.dims) != 2:
         return None
-    array = nh.to_array(tensor, base_dir=str(base))
+    array = nh.to_array(copy.deepcopy(tensor), base_dir=str(base))
     dtype = T.FLOAT16
     for node in reversed(transforms):
         if node.op_type == "Transpose":
