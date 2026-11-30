@@ -1,0 +1,66 @@
+name: ARM64 unchanged-model ORT runtime comparison
+on:
+  push:
+    branches: [seamless-streaming]
+    paths:
+      - 'seamless-port/compare_runtime_upgrade.py'
+      - 'seamless-port/test_compare_runtime_upgrade.py'
+      - '.github/workflows/seamless-runtime-upgrade.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: runtime-upgrade-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  speech:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated pinned runtimes and test comparison gate
+        run: |
+          for version in 1.30.0 1.32.0; do
+            python -m venv ".venv-$version"
+            ".venv-$version/bin/python" -m pip install 'numpy==1.26.4' "onnxruntime==$version"
+          done
+          .venv-1.30.0/bin/python -m unittest discover -s seamless-port -p test_compare_runtime_upgrade.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: Seamless-projected-FP16-model-pack-EXPERIMENTAL
+          run-id: '46083582838'
+          github-token: ${{ github.token }}
+          path: base-artifact
+      - name: Extract exact unchanged base
+        run: |
+          set -euo pipefail
+          INNER=$(find base-artifact -name 'seamless-projected-fp16-experimental.zip' -print -quit)
+          test -n "$INNER"
+          mkdir -p baseline speech-reports
+          unzip -q "$INNER" -d baseline
+          rm -rf base-artifact
+          echo '155a98d195871cb43d7b4e025033948037c390bec8e6338617ec83c90c015107  baseline/sha256.json' | sha256sum -c -
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare existing real speech fixture
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python seamless-port/audio_fixture.py speech-input
+          mkdir -p java-out
+          javac -d java-out seamless/src/main/java/nie/translator/seamless/StreamingFbank.java seamless-port/FbankCli.java
+          java -cp java-out FbankCli speech-input/mandarin.pcm speech-input/fbank.bin
+      - name: Compare original and newer runtime in ABBA order
+        run:  .venv-1.30.0/bin/python -u seamless-port/compare_runtime_upgrade.py baseline speech-input/fbank.bin speech-reports .venv-1.30.0/bin/python .venv-1.32.0/bin/python
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runtime-upgrade-report
+          path: speech-reports/
+          if-no-files-found: warn
