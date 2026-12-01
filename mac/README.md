@@ -27,3 +27,8 @@ Next: run host baseline/compare with parity gates, then investigate MLX/Metal na
 ## Separate MLX experimental build
 
 The text-only MLX profile passed the hosted feasibility gate (RTF 7.103 -> 4.954, exact output waveform on the public fixture), but physical M1 speed is unknown. The separate MLX benchmark app requires macOS 14 or later, bundles ONNX Runtime 1.31.1 and MLX EP 0.31.0, and leaves the original CPU-only package unchanged. Source projections and text decoder use MLX; encoder, UnitY2 and vocoder remain on CPU. Both hardware choices use the same runtime. The original extracted model directory is reused without changes. Do not use the MLX floating/synthesis profile: fixed-input UnitY2 replay changed durations and acoustic unit count. Physical-device instructions are provided only after packaged smoke verification.
+
+
+### ZIP extraction troubleshooting
+
+If PyInstaller reports "slice is not valid mach-o file" while loading _internal/Python, framework symlinks may have been flattened during extraction or transfer. Extract the original inner ZIP with macOS `ditto -x -k` to a local Mac filesystem; do not copy the expanded .app through a filesystem or extractor that cannot preserve symlinks. Alternatively use the separately verified DMG distribution once available. The model directory and 1.wav can remain unchanged. The diagnostic is about app startup, not MLX speech parity.
