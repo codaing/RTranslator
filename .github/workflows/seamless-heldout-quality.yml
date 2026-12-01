@@ -26,8 +26,51 @@ jobs:
           python-version: '3.12'
       - name: Install isolated evaluation tools and test policy
         run: |
-          python -m pip install 'numpy==1.26.4' 'onnxruntime==1.30.0' 'huggingface_hub==0.34.4' 'pyarrow==20.0.0' 'sacrebleu==2.5.1' 'sherpa-onnx==1.12.20'
+          python -m pip install 'numpy==1.26.4' 'onnxruntime==1.30.0' 'huggingface_hub==0.34.4' 'pyarrow==20.0.0' 'sacrebleu==2.5.1' 'sherpa-onnx==1.12.26'
+          python -m pip check
+          python -c 'import sherpa_onnx, pyarrow.parquet, huggingface_hub, sacrebleu, onnxruntime; print("evaluation imports OK")'
           python -m unittest discover -s seamless-port -p test_quality_schedule.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare deterministic test-set continuous contexts
+        run: |
+          set -euo pipefail
+          python -u seamless-port/prepare_covost_quality.py fixtures
+          mkdir -p java-out speech-reports
+          javac -d java-out seamless/src/main/java/nie/translator/seamless/StreamingFbank.java seamless-port/FbankCli.java
+          for p in fixtures/*.pcm; do
+            java -cp java-out FbankCli "$p" "${p%.pcm}.fbank"
+          done
+          cp fixtures/manifest.json speech-reports/
+      - name: Download English ASR for evaluation only
+        run: |
+          curl -fL --retry 3 -o whisper.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.en.tar.bz2
+          tar xjf whisper.tar.bz2
+          rm whisper.tar.bz2
+      - name: Validate English ASR before loading translator weights
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import wave
+          import numpy as np
+          import sherpa_onnx
+          root=Path("sherpa-onnx-whisper-tiny.en")
+          files={k:root/v for k,v in {"encoder":"tiny.en-encoder.onnx","decoder":"tiny.en-decoder.onnx","tokens":"tiny.en-tokens.txt"}.items()}
+          for p in files.values():
+              assert p.is_file() and p.stat().st_size>0,p
+          rec=sherpa_onnx.OfflineRecognizer.from_whisper(**{k:str(v) for k,v in files.items()},num_threads=4,provider="cpu")
+          with wave.open(str(root/"test_wavs"/"1.wav"),"rb") as w:
+              assert w.getnchannels()==1 and w.getsampwidth()==2
+              rate=w.getframerate()
+              pcm=np.frombuffer(w.readframes(w.getnframes()),dtype="<i2").astype(np.float32)/32768
+          s=rec.create_stream()
+          s.accept_waveform(rate,pcm)
+          rec.decode_stream(s)
+          assert s.result.text.strip(),"empty ASR preflight"
+          print("English ASR preflight passed")
+          PY
       - uses: actions/download-artifact@v4
         with:
           name: Seamless-projected-FP16-model-pack-EXPERIMENTAL
@@ -43,25 +86,6 @@ jobs:
           unzip -q "$INNER" -d models
           rm -rf base-artifact
           echo '155a98d195871cb43d7b4e025033948037c390bec8e6338617ec83c90c015107  models/sha256.json' | sha256sum -c -
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Prepare deterministic test-set continuous contexts
-        run: |
-          set -euo pipefail
-          python -u seamless-port/prepare_covost_quality.py fixtures
-          mkdir -p java-out
-          javac -d java-out seamless/src/main/java/nie/translator/seamless/StreamingFbank.java seamless-port/FbankCli.java
-          for p in fixtures/*.pcm; do
-            java -cp java-out FbankCli "$p" "${p%.pcm}.fbank"
-          done
-          cp fixtures/manifest.json speech-reports/
-      - name: Download English ASR for evaluation only
-        run: |
-          curl -fL --retry 3 -o whisper.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.en.tar.bz2
-          tar xjf whisper.tar.bz2
-          rm whisper.tar.bz2
       - name: Compare baseline and adaptive schedules on held-out speech
         run: python -u seamless-port/compare_covost_quality.py models fixtures speech-reports sherpa-onnx-whisper-tiny.en
       - uses: actions/upload-artifact@v4
