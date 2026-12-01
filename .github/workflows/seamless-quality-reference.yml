@@ -1,0 +1,102 @@
+name: Native FP32 reference for real-speech quality
+on:
+  push:
+    branches: [seamless-streaming]
+    paths:
+      - 'seamless-port/quality_reference*.py'
+      - 'seamless-port/test_quality_reference.py'
+      - '.github/workflows/seamless-quality-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: quality-reference-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  capture:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install isolated runtime and test diagnostics
+        run: |
+          python -m pip install 'numpy==1.26.4' 'onnxruntime==1.30.0' 'huggingface_hub==0.34.4' 'pyarrow==20.0.0'
+          python -m unittest discover -s seamless-port -p test_quality_reference.py
+      - name: Prepare identical paired fixtures
+        run: |
+          python -u seamless-port/prepare_covost_quality.py fixtures
+          mkdir -p java-out
+          javac -d java-out seamless/src/main/java/nie/translator/seamless/StreamingFbank.java seamless-port/FbankCli.java
+          for p in fixtures/*.pcm; do java -cp java-out FbankCli "$p" "${p%.pcm}.fbank"; done
+      - uses: actions/download-artifact@v4
+        with:
+          name: quality-diagnostic-report
+          run-id: '46566965281'
+          github-token: ${{ github.token }}
+          path: archive
+      - uses: actions/download-artifact@v4
+        with:
+          name: Seamless-projected-FP16-model-pack-EXPERIMENTAL
+          run-id: '46083582838'
+          github-token: ${{ github.token }}
+          path: base-artifact
+      - name: Capture mobile-model boundaries without full translation rerun
+        run: |
+          set -euo pipefail
+          INNER=$(find base-artifact -name 'seamless-projected-fp16-experimental.zip' -print -quit)
+          test -n "$INNER"
+          mkdir -p models capture
+          unzip -q "$INNER" -d models
+          rm -rf base-artifact
+          echo '155a98d195871cb43d7b4e025033948037c390bec8e6338617ec83c90c015107  models/sha256.json' | sha256sum -c -
+          python -u seamless-port/quality_reference_capture.py models fixtures archive capture
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quality-reference-mobile-capture
+          path: capture/
+          if-no-files-found: warn
+          retention-days: 7
+  reference:
+    needs: capture
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - uses: actions/download-artifact@v4
+        with:
+          name: quality-reference-mobile-capture
+          path: capture
+      - name: Install previously validated historical upstream runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsndfile1
+          python -m pip install 'numpy<2' 'torch==2.1.1' --extra-index-url https://download.pytorch.org/whl/cpu
+          python -m pip install 'fairseq2==0.2.1' --extra-index-url https://fair.pkg.atmeta.com/fairseq2/whl/pt2.1.1/cpu
+          git clone https://github.com/facebookresearch/seamless_communication.git /tmp/meta-seamless
+          git -C /tmp/meta-seamless checkout 9a081e935c29c6b1e0e05bcbf3fcb623ad306524
+          python -m pip install -e /tmp/meta-seamless 'sacrebleu==2.5.1' 'numpy<2'
+      - name: Compare native FP32 encoder with Java and reference features
+        run: python -u seamless-port/quality_reference_native.py encode capture encoded
+      - name: Compare native FP32 decoder on the three encoder sources
+        run: python -u seamless-port/quality_reference_native.py decode encoded reports
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quality-reference-native-report
+          path: |
+            encoded/encoder.json
+            reports/
+          if-no-files-found: warn
+          retention-days: 7
