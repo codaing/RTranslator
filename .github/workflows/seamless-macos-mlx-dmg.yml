@@ -31,7 +31,7 @@ jobs:
           lib="$app/Contents/Resources/engine/_internal/Python"
           ls -l "$lib"
           file -L "$lib"
-          lipo -verify_arch arm64 "$lib"
+          lipo "$lib" -verify_arch arm64
           hdiutil create -ov -fs HFS+ -format UDZO -volname "Seamless Mac MLX" -srcfolder staging dist/SeamlessMacMLXBenchmark-arm64.dmg
           hdiutil verify dist/SeamlessMacMLXBenchmark-arm64.dmg
       - name: Mount DMG, copy to local path with spaces, verify and execute
@@ -47,7 +47,7 @@ jobs:
           lib="$dest/Contents/Resources/engine/_internal/Python"
           ls -l "$lib"
           file -L "$lib"
-          lipo -verify_arch arm64 "$lib"
+          lipo "$lib" -verify_arch arm64
           engine="$dest/Contents/Resources/engine/seamless-benchmark"
           mkdir -p reports
           "$engine" --self-test | tee reports/self-test.txt
