@@ -1,0 +1,108 @@
+name: Whole floating-point encoder MNN FP16 feasibility
+on:
+  push:
+    branches: [seamless-streaming]
+    paths:
+      - 'seamless-port/encoder_mnn_fp16.py'
+      - 'seamless-port/test_encoder_mnn_fp16.py'
+      - '.github/workflows/seamless-mnn-fp16-encoder.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: mnn-fp16-encoder-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  convert:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install established reference exporter
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsndfile1 ffmpeg
+          python -m pip install 'numpy<2' 'torch==2.1.1' 'torchaudio==2.1.1' --extra-index-url https://download.pytorch.org/whl/cpu
+          python -m pip install 'fairseq2==0.2.1' --extra-index-url https://fair.pkg.atmeta.com/fairseq2/whl/pt2.1.1/cpu
+          git clone https://github.com/facebookresearch/seamless_communication.git /tmp/meta-seamless
+          git -C /tmp/meta-seamless checkout 9a081e935c29c6b1e0e05bcbf3fcb623ad306524
+          python -m pip install -e /tmp/meta-seamless 'numpy<2' 'onnx==1.16.2' 'onnxruntime==1.18.1'
+      - name: Export original dynamic FP32 encoder
+        run: python -u seamless-port/export_components.py encoder original
+      - uses: actions/download-artifact@v4
+        with:
+          name: quality-reference-mobile-capture
+          run-id: '46569479889'
+          github-token: ${{ github.token }}
+          path: capture
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install matching ORT and MNN converter
+        run: |
+          python -m pip install 'numpy==1.26.4' 'onnxruntime==1.30.0' 'onnx==1.20.1' 'MNN==3.6.2'
+          python -m unittest discover -s seamless-port -p test_encoder_mnn_fp16.py
+          command -v mnnconvert
+      - name: Capture exact FP32 real-speech encoder references
+        run: python -u seamless-port/encoder_mnn_fp16.py prepare original/encoder.onnx capture candidate/fixtures
+      - name: Convert one connected dynamic graph with FP16 weight storage
+        run: |
+          set -euo pipefail
+          mkdir -p candidate/models
+          mnnconvert -f ONNX --modelFile original/encoder.onnx --MNNModel candidate/models/encoder.fp16.mnn --keepInputFormat=1 --fp16 2>&1 | tee conversion.log
+          test -s candidate/models/encoder.fp16.mnn
+          if grep -Ei 'NOT_SUPPORTED_OP|unsupported op|convert failed' conversion.log; then exit 1; fi
+          cp conversion.log candidate/
+          printf '%s\n' 'Meta SeamlessStreaming weights CC BY-NC 4.0, upstream revision 9a081e935c29c6b1e0e05bcbf3fcb623ad306524. Experimental noncommercial MNN FP16 storage conversion.' > candidate/MODEL-LICENSE.txt
+          ls -lh candidate/models
+      - uses: actions/upload-artifact@v4
+        with:
+          name: whole-fp16-encoder-host-candidate
+          path: candidate/
+          compression-level: 0
+          retention-days: 3
+  arm-screen:
+    needs: convert
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install existing ARM64 runtime versions
+        run: |
+          python -m pip install 'numpy==1.26.4' 'onnxruntime==1.30.0' 'MNN==3.6.2'
+          python -m unittest discover -s seamless-port -p test_encoder_mnn_fp16.py
+          lscpu
+      - uses: actions/download-artifact@v4
+        with:
+          name: whole-fp16-encoder-host-candidate
+          path: candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: Seamless-projected-FP16-model-pack-EXPERIMENTAL
+          run-id: '46083582838'
+          github-token: ${{ github.token }}
+          path: base-artifact
+      - name: Compare persistent full graph against unchanged INT8 encoder
+        run: |
+          set -euo pipefail
+          INNER=$(find base-artifact -name 'seamless-projected-fp16-experimental.zip' -print -quit)
+          test -n "$INNER"
+          unzip -q "$INNER" -d candidate/models
+          rm -rf base-artifact
+          echo '155a98d195871cb43d7b4e025033948037c390bec8e6338617ec83c90c015107  candidate/models/sha256.json' | sha256sum -c -
+          mkdir -p reports
+          python -u seamless-port/encoder_mnn_fp16.py screen candidate/models candidate/fixtures reports
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: whole-fp16-encoder-arm-report
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 7
