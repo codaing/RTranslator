@@ -63,6 +63,20 @@ def compare(cpu,candidate,out):
     out.write_text(json.dumps(result,indent=2)+"\n");print(json.dumps(result,indent=2))
     if not eligible:raise RuntimeError("MLX failed placement, speech parity or 10% processing speed gate")
 
+def compare_unit_boundaries(cpu,candidate):
+    """Compare captured synthesis inputs; diagnostic, not a new acceptance gate."""
+    with np.load(cpu/"unit-fixture.npz",allow_pickle=False) as a, np.load(candidate/"unit-fixture.npz",allow_pickle=False) as b:
+        x=a["features"].astype(np.float64);y=b["features"].astype(np.float64)
+        ids=a["unit_ids"];other=b["unit_ids"]
+        return {"cpu_feature_shape":list(x.shape),"candidate_feature_shape":list(y.shape),
+                "feature_nrms":float(np.linalg.norm(x-y)/max(np.linalg.norm(x),1e-12)) if x.shape==y.shape else None,
+                "features_exact":bool(np.array_equal(x,y)),
+                "chars_exact":bool(np.array_equal(a["chars"],b["chars"])),
+                "char_lens_exact":bool(np.array_equal(a["char_lens"],b["char_lens"])),
+                "durations_exact":bool(np.array_equal(a["durations"],b["durations"])),
+                "unit_ids_exact":bool(np.array_equal(ids,other)),
+                "mismatched_units":int(np.count_nonzero(ids!=other)) if ids.shape==other.shape else None}
+
 def compare_floating(cpu,candidate,placement,out,profile="mlx-floating"):
     """Time without profiling; separately verify the same candidate really used MLX."""
     a,b,c=[json.loads((p/"report.json").read_text()) for p in (cpu,candidate,placement)]
@@ -96,6 +110,8 @@ def compare_floating(cpu,candidate,placement,out,profile="mlx-floating"):
             "cpu_stages":a["stage_seconds"],"mlx_stages":b["stage_seconds"],
             "cpu_rss_mib":a["peak_process_rss_mib"],"mlx_rss_mib":b["peak_process_rss_mib"],
             "scope":"hosted ARM64; timed runs unprofiled; placement established in separate matching run; RSS excludes some device allocations"}
+    if (cpu/"unit-fixture.npz").is_file() and (candidate/"unit-fixture.npz").is_file():
+        result["unit_boundary"]=compare_unit_boundaries(cpu,candidate)
     out.write_text(json.dumps(result,indent=2)+"\n");print(json.dumps(result,indent=2))
     if not eligible:raise RuntimeError(f"{profile} failed setup, placement, speech parity or 10% processing speed gate")
 

@@ -4,6 +4,7 @@ import sys, tempfile, wave
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import benchmark as b
+from mlx_screen import compare_unit_boundaries
 
 class BenchmarkTest(unittest.TestCase):
     def test_shared_global_thread_pool_api_available(self):
@@ -16,6 +17,25 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(b.coreml_targets("coreml-decoder"),(b.DEC,))
         self.assertEqual(b.coreml_targets("coreml-synthesis"),(b.UNIT,b.VOC))
         with self.assertRaises(ValueError):b.coreml_targets("invalid")
+
+    def test_mlx_profile_isolation(self):
+        self.assertEqual(b.mlx_targets("cpu"),())
+        self.assertEqual(b.mlx_targets("mlx-decoder"),(b.DEC,))
+        self.assertEqual(b.mlx_targets("mlx-text"),(b.PROJ,b.DEC))
+        self.assertEqual(b.mlx_targets("mlx-floating"),(b.PROJ,b.DEC,b.UNIT,b.VOC))
+        self.assertEqual(b.coreml_targets("mlx-text"),())
+
+    def test_unit_boundary_comparison(self):
+        with tempfile.TemporaryDirectory() as d:
+            a=Path(d)/"a";b=Path(d)/"b";a.mkdir();b.mkdir()
+            common={"chars":np.array([[1,2]]),"char_lens":np.array([[2]]),"durations":np.array([2])}
+            np.savez(a/"unit-fixture.npz",features=np.ones((1,2,4)),unit_ids=np.array([1,2]),**common)
+            np.savez(b/"unit-fixture.npz",features=np.ones((1,2,4))*1.5,unit_ids=np.array([1,3]),**common)
+            r=compare_unit_boundaries(a,b)
+            self.assertAlmostEqual(r["feature_nrms"],0.5)
+            self.assertEqual(r["mismatched_units"],1)
+            self.assertTrue(r["chars_exact"] and r["durations_exact"])
+            self.assertFalse(r["features_exact"] or r["unit_ids_exact"])
 
     def test_decoder_pow_patch_metadata_validation(self):
         with tempfile.TemporaryDirectory() as d:
