@@ -160,6 +160,7 @@ def count_provider_nodes(profiles, model, provider):
 
 def mlx_targets(provider):
     if provider=="mlx-decoder":return (DEC,)
+    if provider=="mlx-text":return (PROJ,DEC)
     if provider=="mlx-floating":return (PROJ,DEC,UNIT,VOC)
     return ()
 
@@ -326,6 +327,9 @@ def run(args):
     tokens=list(meta["prefix"]);prefix_count=len(tokens)
     stage={k:0.0 for k in ("filterbank","encoder","source_projections","decoder_prefill","decoder_steps","decoder_comma","units","vocoder","session_load","session_release")}
     sessions=Sessions(directory,args,out,stage)
+    capture_unit=getattr(args,"capture_unit_fixture",False)
+    if capture_unit and args.schedule!=0:raise ValueError("Unit fixture capture requires EOF-only")
+    unit_fixture=None
     waves=[];unit_count=0;unit_ids=[];duration_start=0;first=None;final_eos=False;encoder_calls=0;decoder_calls=0
     initial_load=0.;compute=0.;close=0.;decisions=[]
     start=time.perf_counter()
@@ -388,6 +392,8 @@ def run(args):
                 raise ValueError("Invalid unit duration context")
             offset=int(dur[:duration_start].sum());ids=logits[0,offset:].argmax(-1)
             ids=(np.where((ids==1)|(ids==2),5,ids)-4).astype(np.int64)
+            if capture_unit:
+                unit_fixture={"features":synth,"chars":chars,"char_lens":lengths,"durations":dur,"unit_ids":ids}
             stage["units"]+=time.perf_counter()-t;del u,logits,synth
             if args.lifecycle=="staged":sessions.close(UNIT)
             if len(ids)<(1 if finished else 50):continue
@@ -442,6 +448,9 @@ def run(args):
         "initial_load_by_model":sessions.load_log,"processing_seconds":compute,"processing_rtf":compute/duration,"final_close_seconds":close,
         "peak_process_rss_mib":rss_peak(),"stage_seconds":stage,"encoder_calls":encoder_calls,"decoder_calls":decoder_calls,
         "decoder_decisions":decisions,"ort_provider_events":sessions.profiles}
+    if capture_unit:
+        if unit_fixture is None:raise RuntimeError("No UnitY2 fixture captured")
+        np.savez(out/"unit-fixture.npz",**unit_fixture)
     if len(audio):
         np.save(out/"waveform.npy",audio)
         with wave.open(str(out/"translation.wav"),"wb") as f:
@@ -455,7 +464,7 @@ def parser():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model");p.add_argument("--wav");p.add_argument("--output")
     p.add_argument("--schedule",type=int,choices=(0,64,256),default=0)
-    p.add_argument("--provider",choices=("cpu","coreml-encoder","coreml-decoder","coreml-synthesis","mlx-decoder","mlx-floating"),default="cpu")
+    p.add_argument("--provider",choices=("cpu","coreml-encoder","coreml-decoder","coreml-synthesis","mlx-decoder","mlx-text","mlx-floating"),default="cpu")
     p.add_argument("--compute-units",choices=("ALL","CPUAndGPU","CPUAndNeuralEngine"),default="ALL")
     p.add_argument("--lifecycle",choices=("persistent","staged"),default="persistent")
     p.add_argument("--threads",type=int,choices=range(1,9),default=4)
@@ -464,6 +473,7 @@ def parser():
     p.add_argument("--allow-decoder-pow-fold",action="store_true",
                    help="Accept the verified CI-only exact FP16 p_choose scalar constant-fold patch")
     p.add_argument("--quiet",action="store_true");p.add_argument("--require-coreml-placement",action="store_true")
+    p.add_argument("--capture-unit-fixture",action="store_true",help="CI-only EOF unit boundary capture")
     p.add_argument("--self-test",action="store_true")
     return p
 

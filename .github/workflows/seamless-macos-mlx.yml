@@ -1,4 +1,4 @@
-name: macOS MLX floating graph feasibility
+name: macOS MLX text-only feasibility
 on:
   push:
     branches: [seamless-streaming]
@@ -66,24 +66,29 @@ jobs:
               w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000)
               w.writeframes(Path("fixture/mandarin.pcm").read_bytes())
           PY
-      - name: Matched original-model CPU and MLX floating graphs without profiling
+      - name: Matched original-model CPU and MLX text graphs without profiling
         run: |
           set -euo pipefail
-          for profile in cpu mlx-floating; do
+          for profile in cpu mlx-text; do
             mkdir -p "reports/$profile"
-            python -u mac/benchmark.py --model models --wav fixture/mandarin.wav --output "reports/$profile" --schedule 0 --provider "$profile" --lifecycle persistent --threads 4 2>&1 | tee "reports/$profile-console.txt"
+            capture=()
+            if [[ "$profile" == cpu ]]; then capture+=(--capture-unit-fixture); fi
+            python -u mac/benchmark.py "${capture[@]}" --model models --wav fixture/mandarin.wav --output "reports/$profile" --schedule 0 --provider "$profile" --lifecycle persistent --threads 4 2>&1 | tee "reports/$profile-console.txt"
           done
       - name: Separate matching MLX run to verify placement
         run: |
           set -euo pipefail
           mkdir -p reports/placement
-          python -u mac/benchmark.py --model models --wav fixture/mandarin.wav --output reports/placement --schedule 0 --provider mlx-floating --lifecycle persistent --threads 4 --trace --trace-models decoder.source-projections.onnx,decoder.cached-step.onnx,units.onnx,vocoder.onnx --trace-first-calls 2 2>&1 | tee reports/placement-console.txt
-      - name: Require all targeted graph placements, speech parity and unprofiled speed
-        run: python mac/mlx_screen.py compare-floating reports/cpu reports/mlx-floating reports/placement reports/comparison.json
+          python -u mac/benchmark.py --model models --wav fixture/mandarin.wav --output reports/placement --schedule 0 --provider mlx-text --lifecycle persistent --threads 4 --trace --trace-models decoder.source-projections.onnx,decoder.cached-step.onnx --trace-first-calls 2 2>&1 | tee reports/placement-console.txt
+      - name: Diagnose UnitY2 with identical captured CPU features
+        run: python mac/mlx_screen.py unit-probe models reports/cpu/unit-fixture.npz reports/unit-probe.json
+      - name: Require both text graph placements, speech parity and unprofiled speed
+        if: ${{ !cancelled() && hashFiles('reports/placement/report.json') != '' }}
+        run: python mac/mlx_screen.py compare-floating reports/cpu reports/mlx-text reports/placement reports/comparison.json --profile mlx-text
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Seamless-Mac-MLX-floating-screen
+          name: Seamless-Mac-MLX-text-screen
           path: reports/
           if-no-files-found: warn
           retention-days: 14

@@ -63,7 +63,7 @@ def compare(cpu,candidate,out):
     out.write_text(json.dumps(result,indent=2)+"\n");print(json.dumps(result,indent=2))
     if not eligible:raise RuntimeError("MLX failed placement, speech parity or 10% processing speed gate")
 
-def compare_floating(cpu,candidate,placement,out):
+def compare_floating(cpu,candidate,placement,out,profile="mlx-floating"):
     """Time without profiling; separately verify the same candidate really used MLX."""
     a,b,c=[json.loads((p/"report.json").read_text()) for p in (cpu,candidate,placement)]
     identity=("ort","architecture","platform","model_manifest_sha256","pcm_sha256","input_seconds",
@@ -76,8 +76,10 @@ def compare_floating(cpu,candidate,placement,out):
         if x.shape!=y.shape or not x.size:return None
         return float(np.linalg.norm(x-y)/max(np.linalg.norm(x),1e-12))
     errors=[nrms(candidate),nrms(placement)]
-    targets={"decoder.source-projections.onnx","decoder.cached-step.onnx","units.onnx","vocoder.onnx"}
-    registered=lambda r: all("MLXExecutionProvider" in r["registered_providers"].get(m,[]) for m in targets)
+    targets={"decoder.source-projections.onnx","decoder.cached-step.onnx"}
+    if profile=="mlx-floating":targets.update(("units.onnx","vocoder.onnx"))
+    elif profile!="mlx-text":raise ValueError("Unknown comparison profile")
+    registered=lambda r: {m for m,v in r["registered_providers"].items() if "MLXExecutionProvider" in v}==targets
     events=c.get("mlx_node_events_by_model",{})
     verified=(registered(b) and registered(c) and set(b.get("mlx_target_models",[]))==targets
               and set(c.get("mlx_target_models",[]))==targets and set(c["trace_models"])==targets
@@ -85,7 +87,7 @@ def compare_floating(cpu,candidate,placement,out):
     parity=(all(matching.values()) and all(r["status"]=="PASS" and r["final_eos"] for r in (a,b,c))
             and all(e is not None and np.isfinite(e) and e<=.02 for e in errors))
     ratio=b["processing_rtf"]/a["processing_rtf"]
-    setup=(a["requested_provider"]=="cpu" and b["requested_provider"]==c["requested_provider"]=="mlx-floating"
+    setup=(a["requested_provider"]=="cpu" and b["requested_provider"]==c["requested_provider"]==profile
            and not a["trace"] and not b["trace"] and c["trace"])
     eligible=bool(setup and parity and verified and ratio<=.90)
     result={"eligible":eligible,"setup_verified":setup,"matching":matching,"speech_parity":bool(parity),
@@ -94,8 +96,51 @@ def compare_floating(cpu,candidate,placement,out):
             "cpu_stages":a["stage_seconds"],"mlx_stages":b["stage_seconds"],
             "cpu_rss_mib":a["peak_process_rss_mib"],"mlx_rss_mib":b["peak_process_rss_mib"],
             "scope":"hosted ARM64; timed runs unprofiled; placement established in separate matching run; RSS excludes some device allocations"}
-    out.write_text(json.dumps(result,indent=2)+"\\n");print(json.dumps(result,indent=2))
-    if not eligible:raise RuntimeError("MLX floating profile failed setup, placement, speech parity or 10% processing speed gate")
+    out.write_text(json.dumps(result,indent=2)+"\n");print(json.dumps(result,indent=2))
+    if not eligible:raise RuntimeError(f"{profile} failed setup, placement, speech parity or 10% processing speed gate")
+
+def unit_probe(model,fixture,out):
+    """Replay precisely the CPU decoder features into both UnitY2 providers."""
+    import time
+    import onnxruntime as ort
+    import onnxruntime_ep_mlx as mlx
+    mlx.register_execution_provider_library()
+    with np.load(fixture,allow_pickle=False) as data:
+        feeds={k:data[k] for k in ("features","chars","char_lens")}
+        expected_ids=data["unit_ids"];expected_durations=data["durations"]
+    rows={};values={}
+    for provider in ("CPUExecutionProvider","MLXExecutionProvider"):
+        opts=ort.SessionOptions()
+        opts.intra_op_num_threads=4;opts.inter_op_num_threads=1
+        opts.enable_profiling=True;opts.profile_file_prefix=str(out.parent/("unit-"+provider))
+        providers=[provider] if provider=="CPUExecutionProvider" else [provider,"CPUExecutionProvider"]
+        sess=ort.InferenceSession(str(model/"units.onnx"),opts,providers=providers)
+        sess.disable_fallback()
+        t=time.perf_counter()
+        logits,durations=sess.run(["logits","durations"],feeds)
+        elapsed=time.perf_counter()-t
+        if not np.isfinite(logits).all() or not np.isfinite(durations).all():
+            raise ValueError("Non-finite UnitY2 results")
+        ids=logits[0].argmax(-1)
+        ids=(np.where((ids==1)|(ids==2),5,ids)-4).astype(np.int64)
+        events=json.loads(Path(sess.end_profiling()).read_text())
+        placed=sum(e.get("cat")=="Node" and e.get("name","").endswith("_kernel_time")
+                   and e.get("args",{}).get("provider")==provider for e in events)
+        rows[provider]={"seconds_profiled":elapsed,"provider_events":placed,
+                        "registered":sess.get_providers(),"units":int(ids.size),
+                        "same_ids_as_reference":bool(np.array_equal(ids,expected_ids)),
+                        "same_durations_as_reference":bool(np.array_equal(durations[0],expected_durations)),
+                        "mismatched_ids":int(np.count_nonzero(ids!=expected_ids)) if ids.shape==expected_ids.shape else None}
+        values[provider]=logits
+        del sess,logits,events
+    x,y=(values[k].astype(np.float64) for k in ("CPUExecutionProvider","MLXExecutionProvider"))
+    rows["logit_nrms"]=float(np.linalg.norm(x-y)/max(np.linalg.norm(x),1e-12)) if x.shape==y.shape else None
+    rows["scope"]="fixed CPU decoder tensors; diagnostic only; profiled timings not used for speed gate"
+    out.write_text(json.dumps(rows,indent=2)+"\n");print(json.dumps(rows,indent=2))
+    if not rows["CPUExecutionProvider"]["same_ids_as_reference"] or not rows["CPUExecutionProvider"]["same_durations_as_reference"]:
+        raise RuntimeError("CPU UnitY2 replay did not reproduce captured reference")
+    if not rows["MLXExecutionProvider"]["provider_events"]:
+        raise RuntimeError("No actual MLX UnitY2 placement")
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
@@ -103,7 +148,10 @@ if __name__=="__main__":
     x=sub.add_parser("preflight");x.add_argument("output",type=Path)
     x=sub.add_parser("compare");x.add_argument("cpu",type=Path);x.add_argument("candidate",type=Path);x.add_argument("output",type=Path)
     x=sub.add_parser("compare-floating");x.add_argument("cpu",type=Path);x.add_argument("candidate",type=Path);x.add_argument("placement",type=Path);x.add_argument("output",type=Path)
+    x.add_argument("--profile",choices=("mlx-floating","mlx-text"),default="mlx-floating")
+    x=sub.add_parser("unit-probe");x.add_argument("model",type=Path);x.add_argument("fixture",type=Path);x.add_argument("output",type=Path)
     a=p.parse_args()
     if a.command=="preflight":preflight(a.output)
     elif a.command=="compare":compare(a.cpu,a.candidate,a.output)
-    else:compare_floating(a.cpu,a.candidate,a.placement,a.output)
+    elif a.command=="unit-probe":unit_probe(a.model,a.fixture,a.output)
+    else:compare_floating(a.cpu,a.candidate,a.placement,a.output,a.profile)
