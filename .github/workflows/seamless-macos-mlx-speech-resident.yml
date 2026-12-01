@@ -1,0 +1,85 @@
+name: macOS resident whole-speech diagnostic
+on:
+  push:
+    branches: [seamless-streaming]
+    paths:
+      - '.github/workflows/seamless-macos-mlx-speech-resident.yml'
+      - 'mac/resident_speech.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  mlx-screen:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      MODEL_RUN: '46083582838'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - name: Install isolated pinned MLX plugin and matched CPU runtime
+        run: |
+          python -m pip install --only-binary=:all: numpy==1.26.4 onnx==1.19.1 onnxruntime==1.31.1 onnxruntime-ep-mlx==0.31.0
+          python -m pip freeze
+      - name: Record host Metal device availability
+        run: |
+          mkdir -p reports
+          system_profiler SPDisplaysDataType | tee reports/displays.txt
+          swift -e 'import Metal; print(MTLCreateSystemDefaultDevice()?.name ?? "NO_DEFAULT_METAL_DEVICE")' | tee reports/metal-device.txt
+      - name: Require real MLX FP16 graph execution without CPU fallback
+        run: |
+          set -o pipefail
+          mkdir -p reports
+          python mac/mlx_screen.py preflight reports | tee reports/preflight-console.txt
+      - name: Restore original projected model cache
+        id: model-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: models
+          key: seamless-projected-fp16-${{ env.MODEL_RUN }}-${{ runner.os }}-${{ runner.arch }}
+      - if: steps.model-cache.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: Seamless-projected-FP16-model-pack-EXPERIMENTAL
+          path: model-artifact
+          run-id: ${{ env.MODEL_RUN }}
+          github-token: ${{ github.token }}
+      - name: Extract original model
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir models
+          unzip -q model-artifact/seamless-projected-fp16-experimental.zip -d models
+          rm -rf model-artifact
+      - name: Prepare pinned public Mandarin fixture
+        run: |
+          brew install ffmpeg
+          mkdir -p fixture
+          python seamless-port/audio_fixture.py fixture
+          python - <<'PY'
+          import wave
+          from pathlib import Path
+          with wave.open("fixture/mandarin.wav","wb") as w:
+              w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000)
+              w.writeframes(Path("fixture/mandarin.pcm").read_bytes())
+          PY
+      - name: Run full speech A B A with resident sessions
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s mac -p 'test_*.py'
+          python mac/resident_speech.py fixture fixture/mandarin.wav fixture/short.wav
+          for profile in cpu mlx-text; do
+            mkdir -p "reports/$profile"
+            python -u mac/resident_speech.py run models fixture/mandarin.wav fixture/short.wav "reports/$profile" "$profile" 2>&1 | tee "reports/$profile-console.txt"
+          done
+          python mac/resident_speech.py compare reports
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Seamless-Mac-resident-whole-speech
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 14

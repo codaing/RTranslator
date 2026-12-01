@@ -303,8 +303,10 @@ class Decoder:
         self.rows.extend(features[0])
         return int(logits[0,-1].argmax()),p
 
-def run(args):
+def run(args,resident=None):
     out=Path(args.output).resolve();out.mkdir(parents=True,exist_ok=True)
+    if resident is not None and (args.lifecycle!="persistent" or args.trace or args.schedule!=0):
+        raise ValueError("Resident diagnostic requires persistent EOF-only untraced sessions")
     if args.lifecycle=="staged" and args.schedule!=0:
         raise ValueError("Staged lifecycle is EOF-only")
     if args.trace and args.lifecycle=="staged":
@@ -326,7 +328,19 @@ def run(args):
     dm=json.loads((directory/"decoder.incremental.meta.json").read_text())
     tokens=list(meta["prefix"]);prefix_count=len(tokens)
     stage={k:0.0 for k in ("filterbank","encoder","source_projections","decoder_prefill","decoder_steps","decoder_comma","units","vocoder","session_load","session_release")}
-    sessions=Sessions(directory,args,out,stage)
+    reused=False
+    if resident is not None:
+        key=(str(directory),model_hash,args.provider,args.threads,args.quiet,args.compute_units,decoder_patch)
+        if "sessions" in resident:
+            if resident["key"]!=key:raise ValueError("Resident model or runtime configuration changed")
+            sessions=resident["sessions"]
+            if set(sessions.loaded)!=set(GRAPHS):raise RuntimeError("Incomplete resident sessions")
+            sessions.stage=stage;sessions.output=out;reused=True
+        else:
+            sessions=Sessions(directory,args,out,stage)
+            resident.update(sessions=sessions,key=key)
+    else:
+        sessions=Sessions(directory,args,out,stage)
     capture_unit=getattr(args,"capture_unit_fixture",False)
     if capture_unit and args.schedule!=0:raise ValueError("Unit fixture capture requires EOF-only")
     unit_fixture=None
@@ -411,7 +425,8 @@ def run(args):
             duration_start=len(dur) if finished else max(0,len(dur)-1)
         compute=time.perf_counter()-begin
     finally:
-        t=time.perf_counter();sessions.close_all();close=time.perf_counter()-t
+        if resident is None:
+            t=time.perf_counter();sessions.close_all();close=time.perf_counter()-t
     audio=np.concatenate(waves) if waves else np.empty(0,np.float32)
     h=token_hash(tokens)
     coreml_node_events_by_model={name:count_provider_nodes(sessions.profiles,name,"CoreMLExecutionProvider")
@@ -443,9 +458,9 @@ def run(args):
         "target_tokens":len(tokens)-prefix_count,"token_sha256":h,"token_ids":tokens,"final_eos":final_eos,
         "reference_token_match":h==REFERENCE_TOKENS if pcm_hash==REFERENCE_PCM and args.schedule==0 else None,
         "acoustic_units":unit_count,"unit_sha256":hashlib.sha256(np.asarray(unit_ids,dtype="<i8").tobytes()).hexdigest(),
-        "waveform_samples":len(audio),"waveform_rms":float(np.sqrt(np.mean(audio**2))) if len(audio) else 0.,
+        "waveform_samples":len(audio),"waveform_sha256":hashlib.sha256(np.asarray(audio,dtype="<f4").tobytes()).hexdigest(),"waveform_rms":float(np.sqrt(np.mean(audio**2))) if len(audio) else 0.,
         "schedule_frames":args.schedule,"first_audio":first,"verify_seconds":verify_seconds,"initial_load_seconds":initial_load,
-        "initial_load_by_model":sessions.load_log,"processing_seconds":compute,"processing_rtf":compute/duration,"final_close_seconds":close,
+        "initial_load_by_model":{} if reused else dict(sessions.load_log),"resident_sessions_reused":reused,"processing_seconds":compute,"processing_rtf":compute/duration,"final_close_seconds":close,
         "peak_process_rss_mib":rss_peak(),"stage_seconds":stage,"encoder_calls":encoder_calls,"decoder_calls":decoder_calls,
         "decoder_decisions":decisions,"ort_provider_events":sessions.profiles}
     if capture_unit:

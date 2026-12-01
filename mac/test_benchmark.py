@@ -25,6 +25,16 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(b.mlx_targets("mlx-floating"),(b.PROJ,b.DEC,b.UNIT,b.VOC))
         self.assertEqual(b.coreml_targets("mlx-text"),())
 
+    def test_resident_rejects_streaming_and_staged(self):
+        with tempfile.TemporaryDirectory() as d:
+            # Verify the resident diagnostic refuses unsupported modes before
+            # requiring any model files or creating runtime sessions.
+            for lifecycle,schedule in (("staged","64"),("persistent","64")):
+                args=b.parser().parse_args(["--model",d,"--wav","missing.wav","--output",d,
+                                           "--lifecycle",lifecycle,"--schedule",schedule])
+                with self.assertRaisesRegex(ValueError,"EOF-only|Resident diagnostic"):
+                    b.run(args,{})
+
     def test_unit_boundary_comparison(self):
         with tempfile.TemporaryDirectory() as d:
             a=Path(d)/"a";b=Path(d)/"b";a.mkdir();b.mkdir()
