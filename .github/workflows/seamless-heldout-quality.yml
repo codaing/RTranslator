@@ -87,7 +87,7 @@ jobs:
           rm -rf base-artifact
           echo '155a98d195871cb43d7b4e025033948037c390bec8e6338617ec83c90c015107  models/sha256.json' | sha256sum -c -
       - name: Compare baseline and adaptive schedules on held-out speech
-        run: python -u seamless-port/compare_covost_quality.py models fixtures speech-reports sherpa-onnx-whisper-tiny.en
+        run: python -u seamless-port/compare_covost_quality.py models fixtures speech-reports sherpa-onnx-whisper-tiny.en --candidate guarded
       - uses: actions/upload-artifact@v4
         if: always()
         with:

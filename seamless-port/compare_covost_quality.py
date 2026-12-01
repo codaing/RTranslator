@@ -12,14 +12,14 @@ import sys
 import numpy as np
 from sacrebleu.metrics import BLEU,CHRF
 
-def main(models,fixtures,output,asr_model):
+def main(models,fixtures,output,asr_model,candidate="adaptive"):
     fixtures,output,asr_model=map(Path,(fixtures,output,asr_model))
     output.mkdir(parents=True,exist_ok=True)
     manifest=json.loads((fixtures/"manifest.json").read_text())
     (output/"fixture-manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n")
     rows=[]
     for i,case in enumerate(manifest["cases"]):
-        for mode in (("baseline","adaptive") if i%2==0 else ("adaptive","baseline")):
+        for mode in (("baseline",candidate) if i%2==0 else (candidate,"baseline")):
             folder=output/case["case"]/mode;folder.mkdir(parents=True,exist_ok=True)
             with (folder/"run.log").open("w") as log:
                 result=subprocess.run([sys.executable,"-u",str(Path(__file__).with_name("quality_schedule.py")),
@@ -49,7 +49,7 @@ def main(models,fixtures,output,asr_model):
         row["completed"]=bool(row["hypothesis"])
         row["sentence_chrf"]=chrf.sentence_score(row["hypothesis"],[row["reference"]]).score
     metrics={}
-    for mode in ("baseline","adaptive"):
+    for mode in ("baseline",candidate):
         rr=sorted((r for r in rows if r["mode"]==mode),key=lambda r:r["case"])
         hyp=[r["hypothesis"] for r in rr];ref=[r["reference"] for r in rr]
         metrics[mode]={"asr_chrf":chrf.corpus_score(hyp,[ref]).score,
@@ -60,10 +60,10 @@ def main(models,fixtures,output,asr_model):
             "input_seconds":sum(r["data"].get("input_seconds",0) for r in rr),
             "max_peak_rss_mib":max(r["data"].get("peak_rss_mib",0) for r in rr)}
         m=metrics[mode];m["processing_rtf"]=m["processing_seconds"]/m["input_seconds"] if m["input_seconds"] else None
-    a,b=metrics["baseline"],metrics["adaptive"]
+    a,b=metrics["baseline"],metrics[candidate]
     n=len(manifest["cases"])
     paired=[(next(r for r in rows if r["case"]==c["case"] and r["mode"]=="baseline"),
-             next(r for r in rows if r["case"]==c["case"] and r["mode"]=="adaptive")) for c in manifest["cases"]]
+             next(r for r in rows if r["case"]==c["case"] and r["mode"]==candidate)) for c in manifest["cases"]]
     complete=a["complete"]==b["complete"]==n
     first_delay_ok=complete and all(
         (x["data"]["first_audio"]["source_seconds"]+1.28>=y["data"]["first_audio"]["source_seconds"])
@@ -73,7 +73,21 @@ def main(models,fixtures,output,asr_model):
     screen=bool(complete and first_delay_ok and worst_delta>=-10 and b["asr_chrf"]>=a["asr_chrf"]-2
                 and b["asr_bleu"]>=a["asr_bleu"]-2 and rtf_ratio<=.75
                 and b["max_peak_rss_mib"]<=1.10*a["max_peak_rss_mib"])
-    report={"scope":"six CoVoST2 paired-utterance contexts; ASR-based proxy, not lecture quality or device speed; no promotion",
+    case_deltas=[]
+    for x,y in paired:
+        first_x=x["data"].get("first_audio") or {}
+        first_y=y["data"].get("first_audio") or {}
+        delay=(first_y["source_seconds"]-first_x["source_seconds"]
+               if "source_seconds" in first_x and "source_seconds" in first_y else None)
+        case_deltas.append({"case":x["case"],"source_first_audio_delta_seconds":delay,
+            "sentence_chrf_delta":(y["sentence_chrf"]-x["sentence_chrf"] if x["completed"] and y["completed"] else None),
+            "baseline_rtf":x["data"].get("processing_rtf"),"candidate_rtf":y["data"].get("processing_rtf"),
+            "baseline_updates":x["data"].get("update_count"),"candidate_updates":y["data"].get("update_count"),
+            "baseline_hypothesis":x["hypothesis"],"candidate_hypothesis":y["hypothesis"],"reference":x["reference"]})
+    scope=("six previously inspected CoVoST2 paired contexts; regression, not independent hold-out"
+           if candidate=="guarded" else "six CoVoST2 paired-utterance contexts")
+    report={"scope":scope+"; ASR-based proxy, not lecture quality or device speed; no promotion",
+        "candidate":candidate,"case_deltas":case_deltas,
         "metrics":metrics,"rows":rows,"rtf_ratio":rtf_ratio,"first_delay_ok":first_delay_ok,
         "worst_sentence_chrf_delta":worst_delta,"screen_pass":screen,
         "asr_model_sha256":{k:hashlib.file_digest(v.open("rb"),"sha256").hexdigest() for k,v in files.items()},
@@ -85,4 +99,5 @@ def main(models,fixtures,output,asr_model):
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     for k in ("models","fixtures","output","asr_model"):p.add_argument(k)
+    p.add_argument("--candidate",choices=("adaptive","guarded"),default="adaptive")
     main(**vars(p.parse_args()))

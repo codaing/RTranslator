@@ -2,7 +2,9 @@
 
 Baseline: 64-frame updates. Adaptive: 64 after WRITE, 128 after first
 no-WRITE update, 192 after consecutive no-WRITE updates. Start at 192;
-always evaluate exact EOF. No audio reset within a fixture, no stale caches.
+always evaluate exact EOF. Guarded: stay on the baseline grid until first
+speech, then allow 128 frames only after two consecutive no-WRITE updates.
+No audio reset within a fixture, no stale caches.
 """
 import argparse
 import hashlib
@@ -17,10 +19,15 @@ from speech_smoke import IncrementalDecoder,map_chars
 
 class Cadence:
     def __init__(self,profile):
-        if profile not in ("baseline","adaptive"):raise ValueError("unknown cadence")
+        if profile not in ("baseline","adaptive","guarded"):raise ValueError("unknown cadence")
         self.profile=profile;self.reads=0
-    def advance(self,wrote):
+    def advance(self,wrote,has_audio=False):
+        if self.profile=="guarded" and not has_audio:
+            self.reads=0
+            return 64
         self.reads=0 if wrote else self.reads+1
+        if self.profile=="guarded":
+            return 128 if self.reads>=2 else 64
         return 64 if self.profile=="baseline" or wrote else min(192,64*(1+self.reads))
 
 def digest(array):
@@ -108,7 +115,7 @@ def run(directory,fbank,output,profile):
         updates.append(row)
         del state,rows,encoded,projected
         if finished:break
-        count=min(end,count+cadence.advance(len(tokens)>old))
+        count=min(end,count+cadence.advance(len(tokens)>old,first_audio is not None))
     elapsed=time.perf_counter()-start
     pcm=np.concatenate(waves) if waves else np.empty(0,np.float32)
     success=bool(final_eos and len(pcm)>=8000 and np.isfinite(pcm).all() and np.sqrt(np.mean(pcm**2))>1e-5 and first_audio)
@@ -117,12 +124,12 @@ def run(directory,fbank,output,profile):
             "scope":"held-out preloaded-file screen; no live capture timing","input_seconds":end/100,
             "fbank_sha256":digest(features),"processing_seconds":elapsed,"processing_rtf":elapsed/(end/100),
             "load_seconds":load,"stage_seconds":totals,"peak_rss_mib":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,
-            "first_audio":first_audio,"final_eos":final_eos,"token_ids":tokens,"samples":len(pcm),"updates":updates}
+            "first_audio":first_audio,"update_count":len(updates),"final_eos":final_eos,"token_ids":tokens,"samples":len(pcm),"updates":updates}
     (output/"report.json").write_text(json.dumps(report,indent=2)+"\n")
     print(json.dumps({k:v for k,v in report.items() if k not in ("updates","token_ids")}),flush=True)
     if not success:raise RuntimeError("streaming completion gate failed")
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("directory");p.add_argument("fbank");p.add_argument("output");p.add_argument("profile",choices=("baseline","adaptive"))
+    p.add_argument("directory");p.add_argument("fbank");p.add_argument("output");p.add_argument("profile",choices=("baseline","adaptive","guarded"))
     run(**vars(p.parse_args()))
