@@ -11,6 +11,7 @@ final class BenchmarkApp: NSObject, NSApplicationDelegate {
     let threads = NSPopUpButton()
     let quiet = NSButton(checkboxWithTitle:"Disable idle CPU thread spinning",target:nil,action:nil)
     let trace = NSButton(checkboxWithTitle:"Trace ORT provider execution (diagnostic; slower)",target:nil,action:nil)
+    var mlxEnabled: Bool { Bundle.main.object(forInfoDictionaryKey:"SeamlessMLXEnabled") as? Bool == true }
     let output = NSTextView()
     let run = NSButton(title:"Run WAV RTF benchmark",target:nil,action:nil)
     let cancel = NSButton(title:"Cancel",target:nil,action:nil)
@@ -38,7 +39,12 @@ final class BenchmarkApp: NSObject, NSApplicationDelegate {
         panel.addArrangedSubview(row([button("Select extracted model folder…",#selector(pickModel)),model]))
         panel.addArrangedSubview(row([button("Select WAV…",#selector(pickWav)),wav]))
         schedule.addItems(withTitles:["One pass: EOF only (not streaming)","0.64 s prefix replay (not live)","2.56 s prefix replay (not live)"])
-        hardware.addItems(withTitles:["CPU only (reference)","Core ML encoder: ALL (experimental)","Core ML encoder: CPU + GPU","Core ML encoder: CPU + Neural Engine"])
+        if mlxEnabled {
+            window.title="SeamlessStreaming — MLX experimental WAV benchmark"
+            hardware.addItems(withTitles:["CPU only (reference)","MLX source projections + text decoder (experimental)"])
+        } else {
+            hardware.addItems(withTitles:["CPU only (reference)","Core ML encoder: ALL (experimental)","Core ML encoder: CPU + GPU","Core ML encoder: CPU + Neural Engine"])
+        }
         lifecycle.addItems(withTitles:["Persistent sessions (speed)","Staged sessions (EOF only)"])
         threads.addItems(withTitles:["1","2","3","4","5","6","7","8"]);threads.selectItem(at:3)
         panel.addArrangedSubview(row([NSTextField(labelWithString:"Schedule"),schedule]))
@@ -75,6 +81,8 @@ final class BenchmarkApp: NSObject, NSApplicationDelegate {
         guard process==nil,let m=modelURL,let w=wavURL else {output.string="Select both model folder and WAV first.";return}
         let sch=[0,64,256][schedule.indexOfSelectedItem]
         let staged=lifecycle.indexOfSelectedItem==1
+        let mlx = mlxEnabled && hardware.indexOfSelectedItem == 1
+        if mlx && staged {output.string="MLX test requires persistent sessions.";return}
         if staged && (sch != 0 || trace.state == .on) {output.string="Staged mode requires EOF-only and tracing unchecked.";return}
         do {
             let root=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("SeamlessMacBenchmark",isDirectory:true)
@@ -88,9 +96,12 @@ final class BenchmarkApp: NSObject, NSApplicationDelegate {
             p.executableURL=Bundle.main.resourceURL!.appendingPathComponent("engine/seamless-benchmark")
             var args=["--model",m.path,"--wav",w.path,"--output",result.path,"--schedule",String(sch),
                       "--threads",threads.titleOfSelectedItem ?? "4","--lifecycle",staged ? "staged":"persistent",
-                      "--provider",hardware.indexOfSelectedItem==0 ? "cpu":"coreml-encoder",
-                      "--compute-units",["ALL","ALL","CPUAndGPU","CPUAndNeuralEngine"][hardware.indexOfSelectedItem]]
-            if quiet.state == .on {args.append("--quiet")};if trace.state == .on {args.append("--trace")}
+                      "--provider",hardware.indexOfSelectedItem==0 ? "cpu":(mlx ? "mlx-text":"coreml-encoder"),
+                      "--compute-units",mlxEnabled ? "ALL":["ALL","ALL","CPUAndGPU","CPUAndNeuralEngine"][hardware.indexOfSelectedItem]]
+            if quiet.state == .on {args.append("--quiet")};if trace.state == .on {
+                args.append("--trace")
+                if mlx {args += ["--trace-models","decoder.source-projections.onnx,decoder.cached-step.onnx","--trace-first-calls","2"]}
+            }
             p.arguments=args;p.standardOutput=handle;p.standardError=handle
             p.terminationHandler={ [weak self] finished in
                 DispatchQueue.main.async {

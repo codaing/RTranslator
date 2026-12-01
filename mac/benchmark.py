@@ -474,11 +474,17 @@ def parser():
                    help="Accept the verified CI-only exact FP16 p_choose scalar constant-fold patch")
     p.add_argument("--quiet",action="store_true");p.add_argument("--require-coreml-placement",action="store_true")
     p.add_argument("--capture-unit-fixture",action="store_true",help="CI-only EOF unit boundary capture")
+    p.add_argument("--mlx-self-test",action="store_true")
     p.add_argument("--self-test",action="store_true")
     return p
 
 def main():
     p=parser();a=p.parse_args()
+    if a.mlx_self_test:
+        if not a.output:p.error("--mlx-self-test requires --output")
+        from mlx_screen import preflight
+        preflight(Path(a.output))
+        return 0
     if a.self_test:
         assert platform.machine() in ("arm64","aarch64","x86_64","AMD64")
         assert filterbank(np.zeros(213440,np.int16)).shape==(1332,80)

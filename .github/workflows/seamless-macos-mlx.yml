@@ -3,7 +3,6 @@ on:
   push:
     branches: [seamless-streaming]
     paths:
-      - 'mac/mlx_screen.py'
       - '.github/workflows/seamless-macos-mlx.yml'
   workflow_dispatch:
 permissions:

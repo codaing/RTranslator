@@ -77,7 +77,7 @@ def compare_unit_boundaries(cpu,candidate):
                 "unit_ids_exact":bool(np.array_equal(ids,other)),
                 "mismatched_units":int(np.count_nonzero(ids!=other)) if ids.shape==other.shape else None}
 
-def compare_floating(cpu,candidate,placement,out,profile="mlx-floating"):
+def compare_floating(cpu,candidate,placement,out,profile="mlx-floating",package_smoke=False):
     """Time without profiling; separately verify the same candidate really used MLX."""
     a,b,c=[json.loads((p/"report.json").read_text()) for p in (cpu,candidate,placement)]
     identity=("ort","architecture","platform","model_manifest_sha256","pcm_sha256","input_seconds",
@@ -103,8 +103,8 @@ def compare_floating(cpu,candidate,placement,out,profile="mlx-floating"):
     ratio=b["processing_rtf"]/a["processing_rtf"]
     setup=(a["requested_provider"]=="cpu" and b["requested_provider"]==c["requested_provider"]==profile
            and not a["trace"] and not b["trace"] and c["trace"])
-    eligible=bool(setup and parity and verified and ratio<=.90)
-    result={"eligible":eligible,"setup_verified":setup,"matching":matching,"speech_parity":bool(parity),
+    eligible=bool(setup and parity and verified and (package_smoke or ratio<=.90))
+    result={"eligible":eligible,"package_smoke":package_smoke,"speed_gate_pass":ratio<=.90,"setup_verified":setup,"matching":matching,"speech_parity":bool(parity),
             "nrms_untraced":errors[0],"nrms_traced":errors[1],"placement_verified":verified,"mlx_events":events,
             "cpu_rtf":a["processing_rtf"],"mlx_rtf":b["processing_rtf"],"rtf_ratio":ratio,
             "cpu_stages":a["stage_seconds"],"mlx_stages":b["stage_seconds"],
@@ -165,9 +165,10 @@ if __name__=="__main__":
     x=sub.add_parser("compare");x.add_argument("cpu",type=Path);x.add_argument("candidate",type=Path);x.add_argument("output",type=Path)
     x=sub.add_parser("compare-floating");x.add_argument("cpu",type=Path);x.add_argument("candidate",type=Path);x.add_argument("placement",type=Path);x.add_argument("output",type=Path)
     x.add_argument("--profile",choices=("mlx-floating","mlx-text"),default="mlx-floating")
+    x.add_argument("--package-smoke",action="store_true",help="Require packaged parity and placement; report speed without gating on variable VM timing")
     x=sub.add_parser("unit-probe");x.add_argument("model",type=Path);x.add_argument("fixture",type=Path);x.add_argument("output",type=Path)
     a=p.parse_args()
     if a.command=="preflight":preflight(a.output)
     elif a.command=="compare":compare(a.cpu,a.candidate,a.output)
     elif a.command=="unit-probe":unit_probe(a.model,a.fixture,a.output)
-    else:compare_floating(a.cpu,a.candidate,a.placement,a.output,a.profile)
+    else:compare_floating(a.cpu,a.candidate,a.placement,a.output,a.profile,a.package_smoke)
