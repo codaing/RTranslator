@@ -1,0 +1,130 @@
+name: Streaming text commitment and EOF quality diagnosis
+on:
+  push:
+    branches: [seamless-streaming]
+    paths:
+      - 'seamless-port/quality_diagnostic*.py'
+      - 'seamless-port/test_quality_diagnostic.py'
+      - '.github/workflows/seamless-quality-diagnostic.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: quality-diagnostic-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  screen:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated evaluation tools and test policy
+        run: |
+          python -m pip install 'numpy==1.26.4' 'onnxruntime==1.30.0' 'huggingface_hub==0.34.4' 'pyarrow==20.0.0' 'sacrebleu==2.5.1' 'sherpa-onnx==1.12.26'
+          python -m pip check
+          python -c 'import sherpa_onnx, pyarrow.parquet, huggingface_hub, sacrebleu, onnxruntime; print("evaluation imports OK")'
+          python -m unittest discover -s seamless-port -p test_quality_diagnostic.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare deterministic test-set continuous contexts
+        run: |
+          set -euo pipefail
+          python -u seamless-port/prepare_covost_quality.py fixtures
+          mkdir -p java-out speech-reports
+          javac -d java-out seamless/src/main/java/nie/translator/seamless/StreamingFbank.java seamless-port/FbankCli.java
+          for p in fixtures/*.pcm; do
+            java -cp java-out FbankCli "$p" "${p%.pcm}.fbank"
+          done
+          cp fixtures/manifest.json speech-reports/
+      - name: Download English ASR for evaluation only
+        run: |
+          curl -fL --retry 3 -o whisper.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.en.tar.bz2
+          tar xjf whisper.tar.bz2
+          rm whisper.tar.bz2
+      - name: Validate English ASR before loading translator weights
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import wave
+          import numpy as np
+          import sherpa_onnx
+          root=Path("sherpa-onnx-whisper-tiny.en")
+          files={k:root/v for k,v in {"encoder":"tiny.en-encoder.onnx","decoder":"tiny.en-decoder.onnx","tokens":"tiny.en-tokens.txt"}.items()}
+          for p in files.values():
+              assert p.is_file() and p.stat().st_size>0,p
+          rec=sherpa_onnx.OfflineRecognizer.from_whisper(**{k:str(v) for k,v in files.items()},num_threads=4,provider="cpu")
+          with wave.open(str(root/"test_wavs"/"1.wav"),"rb") as w:
+              assert w.getnchannels()==1 and w.getsampwidth()==2
+              rate=w.getframerate()
+              pcm=np.frombuffer(w.readframes(w.getnframes()),dtype="<i2").astype(np.float32)/32768
+          s=rec.create_stream()
+          s.accept_waveform(rate,pcm)
+          rec.decode_stream(s)
+          assert s.result.text.strip(),"empty ASR preflight"
+          print("English ASR preflight passed")
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: Seamless-projected-FP16-model-pack-EXPERIMENTAL
+          run-id: '46083582838'
+          github-token: ${{ github.token }}
+          path: base-artifact
+      - name: Extract original validated pack
+        run: |
+          set -euo pipefail
+          INNER=$(find base-artifact -name 'seamless-projected-fp16-experimental.zip' -print -quit)
+          test -n "$INNER"
+          mkdir -p models speech-reports
+          unzip -q "$INNER" -d models
+          rm -rf base-artifact
+          echo '155a98d195871cb43d7b4e025033948037c390bec8e6338617ec83c90c015107  models/sha256.json' | sha256sum -c -
+      - uses: actions/download-artifact@v4
+        with:
+          name: heldout-covost-quality-report
+          run-id: '46563710822'
+          github-token: ${{ github.token }}
+          path: prior
+      - name: Diagnose rollback and EOF against archived baseline
+        run: python -u seamless-port/quality_diagnostic.py models fixtures prior speech-reports sherpa-onnx-whisper-tiny.en
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quality-diagnostic-report
+          path: speech-reports/
+          if-no-files-found: warn
+          retention-days: 7
+  text-review:
+    needs: screen
+    if: always() && !cancelled()
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - uses: actions/download-artifact@v4
+        with:
+          name: quality-diagnostic-report
+          path: diagnostic
+      - name: Decode committed tokens with exact pinned upstream tokenizer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsndfile1
+          python -m pip install 'numpy<2' 'torch==2.1.1' --extra-index-url https://download.pytorch.org/whl/cpu
+          python -m pip install 'fairseq2==0.2.1' --extra-index-url https://fair.pkg.atmeta.com/fairseq2/whl/pt2.1.1/cpu
+          git clone https://github.com/facebookresearch/seamless_communication.git /tmp/meta-seamless
+          git -C /tmp/meta-seamless checkout 9a081e935c29c6b1e0e05bcbf3fcb623ad306524
+          python -m pip install -e /tmp/meta-seamless 'sacrebleu==2.5.1' 'numpy<2'
+          python -u seamless-port/quality_diagnostic_text.py diagnostic/diagnostic.json text-review.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quality-diagnostic-text-review
+          path: text-review.json
+          retention-days: 7
