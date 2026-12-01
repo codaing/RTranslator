@@ -1,0 +1,154 @@
+name: Fresh utterance boundary and upstream streaming diagnosis
+on:
+  push:
+    branches: [seamless-streaming]
+    paths:
+      - 'seamless-port/boundary_*.py'
+      - 'seamless-port/test_boundary_screen.py'
+      - '.github/workflows/seamless-boundary-diagnosis.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: boundary-diagnosis-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: quality-diagnostic-report
+          run-id: '46566965281'
+          github-token: ${{ github.token }}
+          path: old
+      - name: Prepare new speakers and exact utterance-boundary controls
+        run: |
+          python -m pip install 'huggingface_hub==0.34.4' 'pyarrow==20.0.0'
+          python -m unittest discover -s seamless-port -p test_boundary_screen.py
+          python -u seamless-port/boundary_prepare.py fixtures old/manifest.json
+          mkdir -p java-out
+          javac -d java-out seamless/src/main/java/nie/translator/seamless/StreamingFbank.java seamless-port/FbankCli.java
+          for p in fixtures/*.pcm; do java -cp java-out FbankCli "$p" "${p%.pcm}.fbank"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fresh-boundary-fixtures
+          path: fixtures/
+          retention-days: 7
+  mobile:
+    needs: prepare
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'numpy==1.26.4' 'onnxruntime==1.30.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: fresh-boundary-fixtures
+          path: fixtures
+      - uses: actions/download-artifact@v4
+        with:
+          name: Seamless-projected-FP16-model-pack-EXPERIMENTAL
+          run-id: '46083582838'
+          github-token: ${{ github.token }}
+          path: base-artifact
+      - name: Persistent full S2ST, continuous vs oracle reset
+        run: |
+          set -euo pipefail
+          INNER=$(find base-artifact -name 'seamless-projected-fp16-experimental.zip' -print -quit)
+          test -n "$INNER"
+          mkdir -p models reports
+          unzip -q "$INNER" -d models
+          rm -rf base-artifact
+          echo '155a98d195871cb43d7b4e025033948037c390bec8e6338617ec83c90c015107  models/sha256.json' | sha256sum -c -
+          python -u seamless-port/boundary_screen.py models fixtures reports
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fresh-boundary-mobile
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 7
+  native:
+    needs: prepare
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - uses: actions/download-artifact@v4
+        with:
+          name: fresh-boundary-fixtures
+          path: fixtures
+      - name: Install pinned upstream runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsndfile1
+          python -m pip install 'numpy<2' 'torch==2.1.1' 'torchaudio==2.1.1' --extra-index-url https://download.pytorch.org/whl/cpu
+          python -m pip install 'fairseq2==0.2.1' --extra-index-url https://fair.pkg.atmeta.com/fairseq2/whl/pt2.1.1/cpu
+          git clone https://github.com/facebookresearch/seamless_communication.git /tmp/meta-seamless
+          git -C /tmp/meta-seamless checkout 9a081e935c29c6b1e0e05bcbf3fcb623ad306524
+          python -m pip install -e /tmp/meta-seamless 'sacrebleu==2.5.1' 'numpy<2'
+      - name: Run actual native streaming agent
+        run: python -u seamless-port/boundary_native.py fixtures native
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fresh-boundary-native
+          path: native/
+          if-no-files-found: warn
+          retention-days: 7
+  score:
+    needs: [mobile,native]
+    if: always() && !cancelled() && needs.native.result == 'success'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - uses: actions/download-artifact@v4
+        with:
+          name: fresh-boundary-fixtures
+          path: fixtures
+      - uses: actions/download-artifact@v4
+        with:
+          name: fresh-boundary-mobile
+          path: mobile
+      - uses: actions/download-artifact@v4
+        with:
+          name: fresh-boundary-native
+          path: native
+      - name: Score actual decoder text with pinned tokenizer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsndfile1
+          python -m pip install 'numpy<2' 'torch==2.1.1' 'torchaudio==2.1.1' --extra-index-url https://download.pytorch.org/whl/cpu
+          python -m pip install 'fairseq2==0.2.1' --extra-index-url https://fair.pkg.atmeta.com/fairseq2/whl/pt2.1.1/cpu
+          git clone https://github.com/facebookresearch/seamless_communication.git /tmp/meta-seamless
+          git -C /tmp/meta-seamless checkout 9a081e935c29c6b1e0e05bcbf3fcb623ad306524
+          python -m pip install -e /tmp/meta-seamless 'sacrebleu==2.5.1' 'numpy<2'
+          python -u seamless-port/boundary_score.py fixtures/manifest.json mobile/mobile.json native/native.json boundary-comparison.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fresh-boundary-comparison
+          path: boundary-comparison.json
+          if-no-files-found: warn
+          retention-days: 7
