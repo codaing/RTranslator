@@ -13,8 +13,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install ONNX tools
-        run: python -m pip install 'numpy<2' 'onnx==1.20.1' 'onnxruntime==1.30.0' 'sympy==1.14.0'
+      - name: Install ONNX and diagnostic test dependencies
+        run: python -m pip install 'numpy<2' 'onnx==1.20.1' 'onnxruntime==1.30.0' 'sympy==1.14.0' 'sacrebleu==2.5.1'
       - name: Check Python source
         run: python -m compileall -q seamless-port
       - name: Test source and synthetic graphs with Android-matching runtime
