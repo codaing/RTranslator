@@ -103,7 +103,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Seamless-decoder-graph-inspection
-          path: |\n            decoder-pow-inspection.txt\n            decoder-graph-report.json
+          path: |
+            decoder-pow-inspection.txt
+            decoder-graph-report.json
           retention-days: 14
       - name: Cache exact projected model
         if: always() && steps.model-cache.outputs.cache-hit != 'true' && hashFiles('models/sha256.json') != ''
