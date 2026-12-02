@@ -32,3 +32,10 @@ The text-only MLX profile passed the hosted feasibility gate (RTF 7.103 -> 4.954
 ### ZIP extraction troubleshooting
 
 If PyInstaller reports "slice is not valid mach-o file" while loading _internal/Python, framework symlinks may have been flattened during extraction or transfer. Extract the original inner ZIP with macOS `ditto -x -k` to a local Mac filesystem; do not copy the expanded .app through a filesystem or extractor that cannot preserve symlinks. Alternatively use the separately verified DMG distribution once available. The model directory and 1.wav can remain unchanged. The diagnostic is about app startup, not MLX speech parity.
+
+
+### Latest physical resident benchmark (2026-12-02)
+
+The v0.2.0 Resident A/B/A report passed its offline repeat and session-reuse checks. Physical M1 results: cold A RTF 2.380, different-length B RTF 2.497, repeated A RTF 2.007, duration-weighted aggregate RTF 2.270. The A repeat is byte-identical to the cold A, but the repeated RTF is still slower than the earlier single-run 1.511 result; the tests were not thermally controlled. The report is EOF-only: no audio was emitted before EOF. Model load (17.58 s cold) is excluded from processing RTF. Peak process RSS was 1.13 GiB, not total unified-memory use.
+
+The report ran with profiling off. MLX EP is registered on the two decoder graphs, but physical MLX node events are zero/unavailable in this run. To verify physical placement, run one non-timed single-utterance MLX diagnostic with **Trace ORT provider execution checked** (do not enable Resident A/B/A). Keep persistent, EOF-only, four threads, quiet off, same 1.wav and model. Copy report; use MLX node events only to confirm placement, not timing. Do not download a new app or model.
