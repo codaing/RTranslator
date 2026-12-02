@@ -1,10 +1,11 @@
 """Host-only SenseVoice -> M2M100/CT2 -> M5-TTS ONNX feasibility screen."""
-import argparse,hashlib,json,os,resource,subprocess,sys,time
+import argparse,hashlib,json,os,re,resource,subprocess,sys,time
 from pathlib import Path
 import numpy as np
 import soundfile as sf
 from scipy.signal import resample_poly
 from sacrebleu.metrics import CHRF,BLEU
+from num2words import num2words
 
 def digest(data):return hashlib.sha256(data).hexdigest()
 def file_digest(path):
@@ -41,6 +42,17 @@ def translate(translator,tokenizer,text):
     value=tokenizer.decode(tokenizer.convert_tokens_to_ids(ids),skip_special_tokens=True).strip()
     if not value:raise ValueError("empty M2M100 translation")
     return value
+def english_normalize(text,*,lang="English",accent=None,cache_dir=None):
+    # ARM64 PyPI has no Pynini 2.1.7 wheel; use explicit number verbalization
+    # for this screen instead of silently importing the unavailable WFST TN.
+    if str(lang).strip().lower() not in ("en","english"):return text
+    def verbalize(match):
+        raw=match.group(0).replace(",","")
+        if "." in raw:
+            whole,fraction=raw.split(".",1)
+            return num2words(int(whole))+" point "+" ".join(num2words(int(d)) for d in fraction)
+        return num2words(int(raw))
+    return re.sub(r"(?<![A-Za-z0-9])\d[\d,]*(?:\.\d+)?(?![A-Za-z0-9])",verbalize,text)
 
 def run(fixtures,baseline_artifact,out,m5_repo):
     fixtures,baseline_artifact,out,m5_repo=map(Path,(fixtures,baseline_artifact,out,m5_repo))
@@ -66,18 +78,27 @@ def run(fixtures,baseline_artifact,out,m5_repo):
     baseline_processing=sum(r["processing_seconds"] for r in base_by_case.values())
     baseline_rtf=baseline_processing/baseline_source
 
-    # Voice prompt is the existing model's synthetic English output, not a
-    # human voice. ASR recovers the prompt transcript for permitted cloning.
-    prompt_case=manifest["cases"][0]["case"]
-    prompt_wav=out/"baseline-voice-prompt.wav"
-    sf.write(prompt_wav,base_waves[prompt_case],24000,subtype="PCM_16")
-
     from modelscope.hub.snapshot_download import snapshot_download
     from funasr_onnx import SenseVoiceSmall
     from funasr_onnx.utils.postprocess_utils import rich_transcription_postprocess
     t=time.perf_counter();sense_dir=snapshot_download("iic/SenseVoiceSmall")
     asr=SenseVoiceSmall(sense_dir,batch_size=1,quantize=True);asr_load=time.perf_counter()-t
-    prompt_text,prompt_asr_s=transcribe(asr,rich_transcription_postprocess,prompt_wav,"en")
+
+    # Transcribe all baseline samples first and choose the clearest English
+    # reference prompt rather than assuming the first fixture is best.
+    baseline_asr_rows=[];baseline_asr_times={};baseline_text_by_case={}
+    for c in manifest["cases"]:
+        label=c["case"];base16=resample16(base_waves[label],24000)
+        base_path=out/(label+"-baseline-asr.wav")
+        sf.write(base_path,base16,16000,subtype="PCM_16")
+        spoken,elapsed=transcribe(asr,rich_transcription_postprocess,base_path,"en")
+        baseline_text_by_case[label]=spoken;baseline_asr_times[label]=elapsed
+        baseline_asr_rows.append({"case":label,"reference":c["reference"],"text":spoken})
+    prompt_case=max(baseline_asr_rows,key=lambda r:CHRF().sentence_score(r["text"],[r["reference"]]).score)["case"]
+    prompt_wav=out/"baseline-voice-prompt.wav"
+    sf.write(prompt_wav,base_waves[prompt_case],24000,subtype="PCM_16")
+    prompt_text=english_normalize(baseline_text_by_case[prompt_case],lang="English")
+    prompt_asr_s=baseline_asr_times[prompt_case]
     if not any(ch.isascii() and ch.isalpha() for ch in prompt_text):raise ValueError("voice prompt ASR is not English")
 
     from transformers import AutoTokenizer
@@ -96,12 +117,14 @@ def run(fixtures,baseline_artifact,out,m5_repo):
 
     sys.path.insert(0,str(m5_repo))
     from infer_onnx import M5Onnx
+    import text_normalization
+    text_normalization.normalize_text=english_normalize
     t=time.perf_counter()
     tts=M5Onnx("ASLP-lab/M5-TTS-50M-ONNX",threads=4,codec_mode="cached",
                revision="6a00949",verify=True,device="cpu")
     tts_load_s=time.perf_counter()-t
 
-    rows=[];baseline_asr_rows=[]
+    rows=[]
     for c in manifest["cases"]:
         label=c["case"]
         raw=np.fromfile(fixtures/(label+".pcm"),dtype="<i2")
@@ -122,11 +145,8 @@ def run(fixtures,baseline_artifact,out,m5_repo):
         output16_path=out/(label+"-m5-asr.wav")
         sf.write(output16_path,output16,16000,subtype="PCM_16")
         spoken,output_asr_s=transcribe(asr,rich_transcription_postprocess,output16_path,"en")
-        base16=resample16(base_waves[label],24000)
-        base_path=out/(label+"-baseline-asr.wav")
-        sf.write(base_path,base16,16000,subtype="PCM_16")
-        baseline_spoken,base_asr_s=transcribe(asr,rich_transcription_postprocess,base_path,"en")
-        baseline_asr_rows.append({"case":label,"reference":c["reference"],"text":baseline_spoken})
+        baseline_spoken=baseline_text_by_case[label]
+        base_asr_s=baseline_asr_times[label]
         rows.append({"case":label,"source":c["source"],"reference":c["reference"],
           "source_asr":source_text,"translation":translated,"spoken_asr":spoken,
           "baseline_spoken_asr":baseline_spoken,"input_seconds":c["input_seconds"],
@@ -172,7 +192,8 @@ def run(fixtures,baseline_artifact,out,m5_repo):
         "tts_eos":sum(bool(r["tts_stats"].get("eos")) for r in rows),
         "count":len(rows),"peak_rss_mib":rss()},
       "candidate_vs_baseline_rtf":(pipeline_total/source_total)/(baseline_total/baseline_input),
-      "case_quality":per_case,"prompt_text":prompt_text,"prompt_case":prompt_case,"rows":rows}
+      "case_quality":per_case,"prompt_text":prompt_text,"prompt_case":prompt_case,
+      "tts_normalization":"simple English number verbalization with num2words; Pynini/WeTextProcessing not installed on ARM64 host","rows":rows}
     quality=bool(mt_metrics["chrf"]>=base_metrics["chrf"]-2 and mt_metrics["bleu"]>=base_metrics["bleu"]-2
       and audio_metrics["chrf"]>=base_metrics["chrf"]-2 and audio_metrics["bleu"]>=base_metrics["bleu"]-2
       and all(x["spoken_chrf"]>=x["baseline_audio_chrf"]-10 for x in per_case))
