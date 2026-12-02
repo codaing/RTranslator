@@ -1,6 +1,6 @@
 # SeamlessStreaming — macOS benchmark (experimental)
 
-Parallel to the Android `seamless/` app; code lives in `mac/`. Initial target: Apple Silicon MacBook Air M1, 8 GB, offline Mandarin-to-English speech-to-speech, sustained processing RTF <0.8 with audio before EOF and acceptable quality. **No speed or physical-M1 result claimed yet.**
+Parallel to the Android `seamless/` app; code lives in `mac/`. Initial target: Apple Silicon MacBook Air M1, 8 GB, offline Mandarin-to-English speech-to-speech, sustained processing RTF <0.8 with audio before EOF and acceptable quality. **Physical M1 baseline now measured (offline only):** resident A/B/A RTF 2.380 cold, 2.497 novel length, 2.007 warm repeat, 2.270 aggregate; earlier one-shot best 1.511. None meets the <0.8 target, and the EOF-only test emitted no audio before EOF. Physical MLX node placement remains unconfirmed because that run had tracing disabled.
 
 ## Build and CI
 
