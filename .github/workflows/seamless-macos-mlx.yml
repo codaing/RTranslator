@@ -72,7 +72,11 @@ jobs:
             mkdir -p "reports/$profile"
             python -u mac/benchmark.py --capture-unit-fixture --model models --wav fixture/mandarin.wav --output "reports/$profile" --schedule 0 --provider "$profile" --lifecycle persistent --threads 4 2>&1 | tee "reports/$profile-console.txt"
           done
-      - name: Separate matching MLX run to verify placement
+      - name: Separate matching MLX run to verify placement and capture EP trace
+        env:
+          ONNXRUNTIME_EP_MLX_VERBOSE: "1"
+          ONNXRUNTIME_EP_MLX_CLAIM_DEBUG: "1"
+          ONNXRUNTIME_EP_MLX_TRACE: reports/placement/mlx-ep-trace.json
         run: |
           set -euo pipefail
           mkdir -p reports/placement
