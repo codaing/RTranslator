@@ -23,6 +23,10 @@ def main(library):
           [h.make_tensor_value_info("y",T.FLOAT16,[1,None,k])],
           [nh.from_array(v,key) for key,v in (("w1",w1),("w2",w2),("b1",b1),("b2",b2))])
     m=h.make_model(g,opset_imports=[h.make_opsetid("",17)],ir_version=9)
+    reference_options=ort.SessionOptions();reference_options.intra_op_num_threads=4
+    reference_options.enable_cpu_mem_arena=False;reference_options.enable_mem_pattern=False
+    reference_options.add_session_config_entry("session.disable_prepacking","1")
+    reference=ort.InferenceSession(m.SerializeToString(),reference_options,providers=["CPUExecutionProvider"])
     assert replace(m,range(1),k,n)==1
     onnx.checker.check_model(m)
     o=ort.SessionOptions();o.intra_op_num_threads=4;o.register_custom_ops_library(library)
@@ -35,6 +39,9 @@ def main(library):
         expected=(d.astype(np.float32)+b2.astype(np.float32)).astype(np.float16)
         y=s.run(["y"],{"x":x})[0]
         np.testing.assert_allclose(y.astype(np.float32),expected.astype(np.float32),rtol=.002,atol=.0005)
-        print("PASS native FFN rows",rows,flush=True)
+        original=reference.run(["y"],{"x":x})[0]
+        error=float(np.linalg.norm(y.astype(np.float64)-original.astype(np.float64))/max(np.linalg.norm(original.astype(np.float64)),1e-12))
+        if not np.isfinite(error) or error>.002:raise RuntimeError("synthetic original ORT FFN parity failed: "+str(error))
+        print("PASS native FFN rows",rows,"original ORT NRMS",error,flush=True)
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("library");main(p.parse_args().library)

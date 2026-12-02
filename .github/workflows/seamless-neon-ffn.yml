@@ -25,13 +25,21 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install 'numpy==1.26.4' 'onnx==1.20.1' 'onnxruntime==1.30.0'
-          git clone --depth 1 --filter=blob:none --sparse --branch v1.30.0 https://github.com/microsoft/onnxruntime.git /tmp/ort
-          git -C /tmp/ort sparse-checkout set include/onnxruntime/core/session
+          # Same published header source used by the successful direct TPU APK build.
+          curl --fail --location --retry 4 --retry-all-errors \
+            https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.30.0/onnxruntime-android-1.30.0.aar \
+            -o /tmp/ort-android.aar
+          unzip -q /tmp/ort-android.aar 'headers/*' -d /tmp/ort
+          test -s /tmp/ort/headers/onnxruntime_c_api.h
+          test -s /tmp/ort/headers/onnxruntime_cxx_api.h
+          grep -E '^#define ORT_API_VERSION' /tmp/ort/headers/onnxruntime_c_api.h
+          python -c 'import onnxruntime as ort; assert ort.__version__ == "1.30.0"; print(ort.__version__)'
+          rm /tmp/ort-android.aar
           lscpu
           ARCH=armv8-a
           if grep -m1 '^Features' /proc/cpuinfo | grep -qw asimdfhm; then ARCH=armv8.2-a+fp16fml; fi
           echo "Native build architecture: $ARCH"
-          g++ -std=c++17 -O3 -march="$ARCH" -fPIC -shared -fno-strict-aliasing -I/tmp/ort/include/onnxruntime/core/session seamless-port/neon_ffn.cpp -o libneon_ffn.so
+          g++ -std=c++17 -O3 -march="$ARCH" -fPIC -shared -fno-strict-aliasing -Wl,--no-undefined -I/tmp/ort/headers seamless-port/neon_ffn.cpp -o libneon_ffn.so
           python -u seamless-port/neon_ffn_test.py "$(pwd)/libneon_ffn.so"
       - uses: actions/download-artifact@v4
         with:
