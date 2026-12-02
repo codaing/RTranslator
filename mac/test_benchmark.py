@@ -25,6 +25,19 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(b.mlx_targets("mlx-floating"),(b.PROJ,b.DEC,b.UNIT,b.VOC))
         self.assertEqual(b.coreml_targets("mlx-text"),())
 
+    def test_resident_summary(self):
+        base={"status":"PASS","final_eos":True,"model_manifest_sha256":"model","pcm_sha256":"A",
+              "token_sha256":"token","unit_sha256":"unit","waveform_samples":100,"waveform_sha256":"wave",
+              "resident_sessions_reused":False,"processing_rtf":2.,"processing_seconds":20.,
+              "input_seconds":10.,"peak_process_rss_mib":1000.}
+        middle=dict(base,pcm_sha256="B",input_seconds=6.,processing_seconds=6.,processing_rtf=1.,resident_sessions_reused=True)
+        warm=dict(base,processing_seconds=5.,processing_rtf=.5,resident_sessions_reused=True)
+        result=b.resident_summary([base,middle,warm],.25)
+        self.assertEqual(result["status"],"PASS")
+        self.assertAlmostEqual(result["aggregate_processing_rtf"],31/26)
+        self.assertEqual(b.resident_summary([base,middle,dict(warm,waveform_sha256="bad")],0)["status"],"FAIL")
+        self.assertEqual(b.resident_summary([base,middle,dict(warm,resident_sessions_reused=False)],0)["status"],"FAIL")
+
     def test_resident_rejects_streaming_and_staged(self):
         with tempfile.TemporaryDirectory() as d:
             # Verify the resident diagnostic refuses unsupported modes before

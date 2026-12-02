@@ -10,6 +10,7 @@ final class BenchmarkApp: NSObject, NSApplicationDelegate {
     let lifecycle = NSPopUpButton()
     let threads = NSPopUpButton()
     let quiet = NSButton(checkboxWithTitle:"Disable idle CPU thread spinning",target:nil,action:nil)
+    let resident = NSButton(checkboxWithTitle:"Resident A/B/A (3 utterances, shorter middle input)",target:nil,action:nil)
     let trace = NSButton(checkboxWithTitle:"Trace ORT provider execution (diagnostic; slower)",target:nil,action:nil)
     var mlxEnabled: Bool { Bundle.main.object(forInfoDictionaryKey:"SeamlessMLXEnabled") as? Bool == true }
     let output = NSTextView()
@@ -51,6 +52,7 @@ final class BenchmarkApp: NSObject, NSApplicationDelegate {
         panel.addArrangedSubview(row([NSTextField(labelWithString:"Hardware"),hardware]))
         panel.addArrangedSubview(row([NSTextField(labelWithString:"Lifecycle"),lifecycle,NSTextField(labelWithString:"CPU threads"),threads]))
         panel.addArrangedSubview(quiet);panel.addArrangedSubview(trace)
+        if mlxEnabled {panel.addArrangedSubview(resident)}
         for (b,a) in [(run,#selector(start)),(cancel,#selector(stop)),(copy,#selector(copyReport)),(reveal,#selector(openFolder))] {b.target=self;b.action=a}
         cancel.isEnabled=false;reveal.isEnabled=false
         panel.addArrangedSubview(row([run,cancel,copy,reveal]))
@@ -82,6 +84,8 @@ final class BenchmarkApp: NSObject, NSApplicationDelegate {
         let sch=[0,64,256][schedule.indexOfSelectedItem]
         let staged=lifecycle.indexOfSelectedItem==1
         let mlx = mlxEnabled && hardware.indexOfSelectedItem == 1
+        let repeatResident = mlxEnabled && resident.state == .on
+        if repeatResident && (staged || sch != 0 || trace.state == .on) {output.string="Resident A/B/A requires EOF-only, persistent sessions and tracing unchecked.";return}
         if mlx && staged {output.string="MLX test requires persistent sessions.";return}
         if staged && (sch != 0 || trace.state == .on) {output.string="Staged mode requires EOF-only and tracing unchecked.";return}
         do {
@@ -102,6 +106,7 @@ final class BenchmarkApp: NSObject, NSApplicationDelegate {
                 args.append("--trace")
                 if mlx {args += ["--trace-models","decoder.source-projections.onnx,decoder.cached-step.onnx","--trace-first-calls","2"]}
             }
+            if repeatResident {args.append("--resident-aba")}
             p.arguments=args;p.standardOutput=handle;p.standardError=handle
             p.terminationHandler={ [weak self] finished in
                 DispatchQueue.main.async {
@@ -114,7 +119,7 @@ final class BenchmarkApp: NSObject, NSApplicationDelegate {
                 }
             }
             try p.run();process=p;run.isEnabled=false;cancel.isEnabled=true
-            output.string="Running one benchmark…"
+            output.string=repeatResident ? "Running resident A/B/A benchmark…" : "Running one benchmark…"
             timer=Timer.scheduledTimer(withTimeInterval:1,repeats:true){[weak self] _ in self?.refreshLog()}
         } catch {try? logHandle?.close();logHandle=nil;output.string="Cannot start: \(error)"}
     }

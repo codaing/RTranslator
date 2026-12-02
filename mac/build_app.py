@@ -31,7 +31,8 @@ def main():
         info.update(CFBundleIdentifier="nie.translator.seamless.macbenchmark.mlx",
                     CFBundleName="Seamless Mac MLX Benchmark",
                     CFBundleDisplayName="Seamless Mac MLX Benchmark",
-                    LSMinimumSystemVersion="14.0",SeamlessMLXEnabled=True)
+                    LSMinimumSystemVersion="14.0",SeamlessMLXEnabled=True,
+                    CFBundleShortVersionString="0.2.0",CFBundleVersion="2")
     (app/"Contents/Info.plist").write_bytes(plistlib.dumps(info))
     shutil.move(str(DIST/"python/seamless-benchmark"),str(resources/"engine"))
     call("xcrun","swiftc","-swift-version","5","-target",("arm64-apple-macos14.0" if args.mlx else "arm64-apple-macos13.0"),

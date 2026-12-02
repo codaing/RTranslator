@@ -475,6 +475,46 @@ def run(args,resident=None):
     emit(json.dumps(result,indent=2))
     return 0 if success else 1
 
+def resident_aba(args):
+    """Three complete utterances in one process; only model sessions persist."""
+    if args.lifecycle!="persistent" or args.schedule!=0 or args.trace or args.capture_unit_fixture:
+        raise ValueError("Resident A/B/A requires persistent EOF-only untraced sessions")
+    out=Path(args.output).resolve();out.mkdir(parents=True,exist_ok=True)
+    pcm,_=read_wav(args.wav)
+    if len(pcm)<3*RATE:raise ValueError("Resident A/B/A needs a recording of at least 3 seconds")
+    short=out/"short-input.wav"
+    with wave.open(str(short),"wb") as w:
+        w.setnchannels(1);w.setsampwidth(2);w.setframerate(RATE)
+        w.writeframes(pcm[len(pcm)//3:].astype("<i2").tobytes())
+    resident={};reports=[];close=0.
+    try:
+        for i,wav in enumerate((args.wav,str(short),args.wav),1):
+            a=argparse.Namespace(**vars(args));a.wav=wav;a.output=str(out/str(i))
+            emit(f"Resident utterance {i}/3")
+            if run(a,resident)!=0:raise RuntimeError(f"Resident utterance {i} failed")
+            reports.append(json.loads((Path(a.output)/"report.json").read_text()))
+    finally:
+        if "sessions" in resident:
+            t=time.perf_counter();resident["sessions"].close_all();close=time.perf_counter()-t
+    result=resident_summary(reports,close)
+    (out/"report.json").write_text(json.dumps(result,indent=2)+"\n")
+    emit(json.dumps(result,indent=2))
+    return 0 if result["status"]=="PASS" else 1
+
+def resident_summary(reports,close):
+    a,b,c=reports
+    keys=("model_manifest_sha256","pcm_sha256","token_sha256","unit_sha256","waveform_samples","waveform_sha256")
+    repeat=all(a[k]==c[k] for k in keys)
+    novel=a["pcm_sha256"]!=b["pcm_sha256"] and a["input_seconds"]!=b["input_seconds"]
+    reused=[r["resident_sessions_reused"] for r in reports]==[False,True,True]
+    good=repeat and novel and reused and all(r["status"]=="PASS" and r["final_eos"] for r in reports)
+    return {"status":"PASS" if good else "FAIL","scope":"Resident offline A/B/A speech; not live streaming",
+            "repeat_exact":repeat,"novel_input_length":novel,"session_reuse_verified":reused,
+            "cold_rtf":a["processing_rtf"],"novel_length_rtf":b["processing_rtf"],"repeat_rtf":c["processing_rtf"],
+            "aggregate_processing_rtf":sum(r["processing_seconds"] for r in reports)/sum(r["input_seconds"] for r in reports),
+            "peak_process_rss_mib":max(r["peak_process_rss_mib"] for r in reports),
+            "final_close_seconds":close,"utterances":reports}
+
 def parser():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model");p.add_argument("--wav");p.add_argument("--output")
@@ -489,6 +529,7 @@ def parser():
                    help="Accept the verified CI-only exact FP16 p_choose scalar constant-fold patch")
     p.add_argument("--quiet",action="store_true");p.add_argument("--require-coreml-placement",action="store_true")
     p.add_argument("--capture-unit-fixture",action="store_true",help="CI-only EOF unit boundary capture")
+    p.add_argument("--resident-aba",action="store_true",help="Run original WAV, shorter segment, original WAV in resident sessions")
     p.add_argument("--mlx-self-test",action="store_true")
     p.add_argument("--self-test",action="store_true")
     return p
@@ -508,7 +549,7 @@ def main():
         emit(json.dumps({"architecture":platform.machine(),"ort":ort.__version__,"providers":ort.get_available_providers()}))
         return 0
     if not all((a.model,a.wav,a.output)):p.error("--model, --wav and --output are required")
-    return run(a)
+    return resident_aba(a) if a.resident_aba else run(a)
 
 if __name__=="__main__":
     sys.exit(main())
