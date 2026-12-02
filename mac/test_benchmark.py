@@ -25,6 +25,20 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(b.mlx_targets("mlx-floating"),(b.PROJ,b.DEC,b.UNIT,b.VOC))
         self.assertEqual(b.coreml_targets("mlx-text"),())
 
+    def test_prefix_timeline_serial_arrival(self):
+        def row(seconds,compute,samples=0,eof=False):
+            return {"source_samples":int(seconds*b.RATE),"processing_seconds":compute,
+                    "new_audio_samples":samples,"finished":eof}
+        result=b.prefix_timeline([row(2,3,320),row(4,2),row(6,1,640,True)],6.)
+        self.assertEqual(result["estimated_first_audio_seconds"],5.)
+        self.assertTrue(result["estimated_first_audio_before_eof"])
+        self.assertEqual(result["max_estimated_queue_wait_seconds"],1.)
+        self.assertEqual(result["estimated_post_eof_tail_seconds"],2.)
+        late=b.prefix_timeline([row(2,5,320),row(6,1,640,True)],6.)
+        self.assertFalse(late["estimated_first_audio_before_eof"])
+        at_eof=b.prefix_timeline([row(6,0,320),row(6,1,640,True)],6.)
+        self.assertFalse(at_eof["estimated_first_audio_before_eof"])
+
     def test_resident_summary(self):
         base={"status":"PASS","final_eos":True,"model_manifest_sha256":"model","pcm_sha256":"A",
               "token_sha256":"token","unit_sha256":"unit","waveform_samples":100,"waveform_sha256":"wave",

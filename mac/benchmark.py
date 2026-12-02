@@ -303,8 +303,32 @@ class Decoder:
         self.rows.extend(features[0])
         return int(logits[0,-1].argmax()),p
 
+def prefix_timeline(updates,input_seconds):
+    """Serial paced-arrival estimate from offline measured update durations.
+
+    Not live capture/playback; sessions are assumed already loaded, and
+    each queued update runs in order without skipping or coalescing.
+    """
+    finish=0.;first=None;early=None;max_wait=0.
+    for update in updates:
+        arrival=update["source_samples"]/RATE
+        start=max(finish,arrival)
+        max_wait=max(max_wait,start-arrival)
+        finish=start+update["processing_seconds"]
+        update["estimated_start_seconds"]=start
+        update["estimated_finish_seconds"]=finish
+        if update["new_audio_samples"] and first is None:
+            first=finish
+            early=not update["finished"] and arrival<input_seconds and finish<input_seconds
+    return {"scope":"Estimated serial paced arrival, sessions already loaded; not live playback",
+            "estimated_first_audio_seconds":first,"estimated_first_audio_before_eof":early,
+            "estimated_final_finish_seconds":finish,"estimated_post_eof_tail_seconds":max(0.,finish-input_seconds),
+            "max_estimated_queue_wait_seconds":max_wait,"updates":updates}
+
 def run(args,resident=None):
     out=Path(args.output).resolve();out.mkdir(parents=True,exist_ok=True)
+    if getattr(args,"prefix_timeline",False) and (args.schedule==0 or args.lifecycle!="persistent" or args.trace):
+        raise ValueError("Prefix timeline requires persistent nonzero schedule with tracing off")
     if resident is not None and (args.lifecycle!="persistent" or args.trace or args.schedule!=0):
         raise ValueError("Resident diagnostic requires persistent EOF-only untraced sessions")
     if args.lifecycle=="staged" and args.schedule!=0:
@@ -341,11 +365,20 @@ def run(args,resident=None):
             resident.update(sessions=sessions,key=key)
     else:
         sessions=Sessions(directory,args,out,stage)
+    timeline_enabled=getattr(args,"prefix_timeline",False)
     capture_unit=getattr(args,"capture_unit_fixture",False)
     if capture_unit and args.schedule!=0:raise ValueError("Unit fixture capture requires EOF-only")
     unit_fixture=None
     waves=[];unit_count=0;unit_ids=[];duration_start=0;first=None;final_eos=False;encoder_calls=0;decoder_calls=0
     initial_load=0.;compute=0.;close=0.;decisions=[]
+    updates=[];pending=None;sample_count=0
+    def finish_update(now):
+        if pending is None:return
+        update,started,previous_stage,previous_samples,previous_units,previous_tokens=pending
+        update.update(processing_seconds=now-started,new_audio_samples=sample_count-previous_samples,
+                      new_unit_ids=unit_ids[previous_units:],new_token_ids=tokens[previous_tokens:],
+                      stage_seconds={k:stage[k]-previous_stage[k] for k in stage})
+        updates.append(update)
     start=time.perf_counter()
     try:
         if args.lifecycle=="persistent":
@@ -359,6 +392,10 @@ def run(args,resident=None):
         frame_capacity=max(0,(len(pcm)-400)//160+1)&~1
         features=np.empty((frame_capacity,80),np.float32); seen=0
         for consumed,count,finished in schedule(len(pcm),args.schedule):
+            if timeline_enabled:
+                finish_update(time.perf_counter())
+                pending=({"source_samples":consumed,"frames":count,"finished":finished},
+                         time.perf_counter(),dict(stage),sample_count,unit_count,len(tokens))
             t=time.perf_counter()
             # Each frame starts at 160*n; retain only new frames, including
             # the 240-sample overlap. Never recompute an already seen frame.
@@ -420,10 +457,12 @@ def run(args,resident=None):
             if not len(audio):raise ValueError("Empty vocoder output")
             stage["vocoder"]+=time.perf_counter()-t;del v
             if args.lifecycle=="staged":sessions.close(VOC)
-            unit_count+=len(ids);waves.append(audio)
+            unit_count+=len(ids);waves.append(audio);sample_count+=len(audio)
             if first is None:first={"processing_seconds":time.perf_counter()-begin,"source_seconds":consumed/RATE,"before_eof":not finished}
             duration_start=len(dur) if finished else max(0,len(dur)-1)
-        compute=time.perf_counter()-begin
+        end=time.perf_counter()
+        if timeline_enabled:finish_update(end)
+        compute=end-begin
     finally:
         if resident is None:
             t=time.perf_counter();sessions.close_all();close=time.perf_counter()-t
@@ -463,6 +502,7 @@ def run(args,resident=None):
         "initial_load_by_model":{} if reused else dict(sessions.load_log),"resident_sessions_reused":reused,"processing_seconds":compute,"processing_rtf":compute/duration,"final_close_seconds":close,
         "peak_process_rss_mib":rss_peak(),"stage_seconds":stage,"encoder_calls":encoder_calls,"decoder_calls":decoder_calls,
         "decoder_decisions":decisions,"ort_provider_events":sessions.profiles}
+    if timeline_enabled:result["prefix_timeline"]=prefix_timeline(updates,duration)
     if capture_unit:
         if unit_fixture is None:raise RuntimeError("No UnitY2 fixture captured")
         np.savez(out/"unit-fixture.npz",**unit_fixture)
@@ -529,6 +569,7 @@ def parser():
                    help="Accept the verified CI-only exact FP16 p_choose scalar constant-fold patch")
     p.add_argument("--quiet",action="store_true");p.add_argument("--require-coreml-placement",action="store_true")
     p.add_argument("--capture-unit-fixture",action="store_true",help="CI-only EOF unit boundary capture")
+    p.add_argument("--prefix-timeline",action="store_true",help="Record offline prefix update timings and paced-arrival estimate")
     p.add_argument("--resident-aba",action="store_true",help="Run original WAV, shorter segment, original WAV in resident sessions")
     p.add_argument("--mlx-self-test",action="store_true")
     p.add_argument("--self-test",action="store_true")
