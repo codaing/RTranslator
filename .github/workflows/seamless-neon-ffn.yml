@@ -1,0 +1,66 @@
+name: All-layer native ARM64 FP16-storage decoder FFN
+on:
+  push:
+    branches: [seamless-streaming]
+    paths:
+      - 'seamless-port/neon_ffn*'
+      - '.github/workflows/seamless-neon-ffn.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: neon-ffn-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  screen:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and execute native custom-op regression before model download
+        run: |
+          set -euo pipefail
+          python -m pip install 'numpy==1.26.4' 'onnx==1.20.1' 'onnxruntime==1.30.0'
+          git clone --depth 1 --filter=blob:none --sparse --branch v1.30.0 https://github.com/microsoft/onnxruntime.git /tmp/ort
+          git -C /tmp/ort sparse-checkout set include/onnxruntime/core/session
+          lscpu
+          ARCH=armv8-a
+          if grep -m1 '^Features' /proc/cpuinfo | grep -qw asimdfhm; then ARCH=armv8.2-a+fp16fml; fi
+          echo "Native build architecture: $ARCH"
+          g++ -std=c++17 -O3 -march="$ARCH" -fPIC -shared -fno-strict-aliasing -I/tmp/ort/include/onnxruntime/core/session seamless-port/neon_ffn.cpp -o libneon_ffn.so
+          python -u seamless-port/neon_ffn_test.py "$(pwd)/libneon_ffn.so"
+      - uses: actions/download-artifact@v4
+        with:
+          name: causal-boundary-fixtures
+          run-id: '46578724041'
+          github-token: ${{ github.token }}
+          path: fixtures
+      - uses: actions/download-artifact@v4
+        with:
+          name: Seamless-projected-FP16-model-pack-EXPERIMENTAL
+          run-id: '46083582838'
+          github-token: ${{ github.token }}
+          path: base-artifact
+      - name: Verify model identity and replace all 24 decoder FFNs
+        run: |
+          set -euo pipefail
+          INNER=$(find base-artifact -name 'seamless-projected-fp16-experimental.zip' -print -quit)
+          test -n "$INNER"
+          mkdir -p models reports
+          unzip -q "$INNER" -d models
+          rm -rf base-artifact
+          echo '155a98d195871cb43d7b4e025033948037c390bec8e6338617ec83c90c015107  models/sha256.json' | sha256sum -c -
+          python -u seamless-port/neon_ffn_patch.py models
+      - name: Full pipeline A/B/A, exact output and speed gates
+        run: python -u seamless-port/neon_ffn_screen.py compare models fixtures reports "$(pwd)/libneon_ffn.so"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: neon-ffn-full-pipeline-report
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 7
