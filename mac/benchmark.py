@@ -458,7 +458,7 @@ def run(args,resident=None):
                 top2_ids=remaining.argmax(-1)
                 top2_values=np.take_along_axis(raw_logits,top2_ids[:,None],axis=-1).reshape(-1)
                 prefix_fixture={"features":synth.copy(),"chars":chars.copy(),"char_lens":lengths.copy(),
-                                "durations":dur.copy(),"unit_ids":ids.copy(),"top1_ids":top1_ids.copy(),
+                                "durations":dur.copy(),"duration_offset":np.asarray(offset,dtype=np.int64),\n                                "unit_ids":ids.copy(),"top1_ids":top1_ids.copy(),
                                 "top1_values":top1_values.copy(),"top2_ids":top2_ids.copy(),
                                 "top2_values":top2_values.copy()}
             if capture_unit:
