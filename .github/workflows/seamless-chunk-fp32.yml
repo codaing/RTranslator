@@ -1,0 +1,69 @@
+name: FP32 control for chunk-causal attention
+on:
+  push:
+    branches: [seamless-streaming]
+    paths:
+      - 'seamless-port/chunk_fp32_*.py'
+      - 'seamless-port/test_chunk_fp32.py'
+      - '.github/workflows/seamless-chunk-fp32.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: chunk-fp32-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  reference:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - uses: actions/download-artifact@v4
+        with:
+          name: causal-boundary-fixtures
+          run-id: '46578724041'
+          github-token: ${{ github.token }}
+          path: fixtures
+      - name: Install established FP32 exporter and native decoder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsndfile1
+          python -m pip install 'numpy<2' 'torch==2.1.1' 'torchaudio==2.1.1' --extra-index-url https://download.pytorch.org/whl/cpu
+          python -m pip install 'fairseq2==0.2.1' --extra-index-url https://fair.pkg.atmeta.com/fairseq2/whl/pt2.1.1/cpu
+          git clone https://github.com/facebookresearch/seamless_communication.git /tmp/meta-seamless
+          git -C /tmp/meta-seamless checkout 9a081e935c29c6b1e0e05bcbf3fcb623ad306524
+          python -m pip install -e /tmp/meta-seamless 'numpy<2' 'onnx==1.16.2' 'onnxruntime==1.18.1' 'sacrebleu==2.5.1'
+          python -m unittest discover -s seamless-port -p test_chunk_fp32.py -v
+          python -m unittest discover -s seamless-port -p test_chunk_attention.py -v
+      - name: Export original dynamic FP32 encoder with reference parity
+        run: python -u seamless-port/export_components.py encoder original
+      - name: Compare original and masked FP32 states without model quantization
+        run: |
+          set -euo pipefail
+          for CHUNK in 0 32 64; do
+            MODEL=original/encoder.onnx
+            if [ "$CHUNK" != 0 ]; then
+              MODEL=original/encoder.chunk"$CHUNK".onnx
+              python -u seamless-port/chunk_attention_mask.py original/encoder.onnx "$MODEL" --chunk "$CHUNK"
+            fi
+            mkdir -p report/chunk-"$CHUNK"
+            python -u seamless-port/chunk_attention_audit.py "$MODEL" fixtures report/chunk-"$CHUNK"/audit.json --chunk "$CHUNK"
+            python -u seamless-port/chunk_fp32_capture.py "$MODEL" fixtures report/chunk-"$CHUNK" --chunk "$CHUNK"
+          done
+          rm -rf original
+      - name: Native FP32 text decoder streaming and EOF control
+        run: python -u seamless-port/chunk_fp32_decode.py report comparison
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chunk-fp32-reference-report
+          path: |
+            report/chunk-*/audit.json
+            report/chunk-*/capture.json
+            comparison/
+          if-no-files-found: warn
+          retention-days: 7
