@@ -310,7 +310,7 @@ def prefix_timeline(updates,input_seconds):
     each queued update runs in order without skipping or coalescing.
     """
     finish=0.;first=None;early=None;max_wait=0.
-    predicted_units=sum(len(u.get("new_unit_ids",())) for u in updates)
+    committed_units=sum(len(u.get("new_unit_ids",())) for u in updates)
     vocoder_units=sum(len(u.get("new_vocoder_unit_ids",())) for u in updates)
     for update in updates:
         arrival=update["source_samples"]/RATE
@@ -325,7 +325,7 @@ def prefix_timeline(updates,input_seconds):
     return {"scope":"Estimated serial paced arrival, sessions already loaded; not live playback",
             "estimated_first_audio_seconds":first,"estimated_first_audio_before_eof":early,
             "estimated_final_finish_seconds":finish,"estimated_post_eof_tail_seconds":max(0.,finish-input_seconds),
-            "max_estimated_queue_wait_seconds":max_wait,"predicted_acoustic_units":predicted_units,
+            "max_estimated_queue_wait_seconds":max_wait,"committed_acoustic_units":committed_units,
             "vocoder_acoustic_units":vocoder_units,"updates":updates}
 
 def run(args,resident=None):
@@ -501,7 +501,7 @@ def run(args,resident=None):
         "pcm_sha256":pcm_hash,"input_seconds":duration,"output_seconds":len(audio)/RATE,
         "target_tokens":len(tokens)-prefix_count,"token_sha256":h,"token_ids":tokens,"final_eos":final_eos,
         "reference_token_match":h==REFERENCE_TOKENS if pcm_hash==REFERENCE_PCM and args.schedule==0 else None,
-        "acoustic_units":unit_count,"predicted_acoustic_units":len(unit_ids),
+        "acoustic_units":unit_count,"committed_acoustic_units":len(unit_ids),
         "unit_sha256":hashlib.sha256(np.asarray(unit_ids,dtype="<i8").tobytes()).hexdigest(),
         "waveform_samples":len(audio),"waveform_sha256":hashlib.sha256(np.asarray(audio,dtype="<f4").tobytes()).hexdigest(),"waveform_rms":float(np.sqrt(np.mean(audio**2))) if len(audio) else 0.,
         "schedule_frames":args.schedule,"first_audio":first,"verify_seconds":verify_seconds,"initial_load_seconds":initial_load,

@@ -9,7 +9,7 @@ def compare(root):
     root=Path(root)
     a,c=[json.loads((root/p/"report.json").read_text()) for p in ("cpu","mlx-text")]
     keys=("model_manifest_sha256","pcm_sha256","input_seconds","ort","architecture","platform",
-          "threads","schedule_frames","lifecycle","thread_pool_mode","token_sha256","unit_sha256","waveform_samples")
+          "threads","schedule_frames","lifecycle","thread_pool_mode","token_sha256","unit_sha256","waveform_samples",\n          "committed_acoustic_units","acoustic_units")
     fields=("source_samples","frames","finished","new_audio_samples","new_token_ids","new_unit_ids","new_vocoder_unit_ids")
     def signature(r):
         return [[u[k] for k in fields] for u in r["prefix_timeline"]["updates"]]
@@ -33,7 +33,7 @@ def compare(root):
     def summary(r):
         t=r["prefix_timeline"]
         return {"processing_rtf":r["processing_rtf"],"encoder_calls":r["encoder_calls"],"stage_seconds":r["stage_seconds"],
-                "predicted_acoustic_units":r["predicted_acoustic_units"],"vocoder_acoustic_units":r["acoustic_units"],
+                "committed_acoustic_units":r["committed_acoustic_units"],"vocoder_acoustic_units":r["acoustic_units"],
                 "first_audio":r["first_audio"],"peak_process_rss_mib":r["peak_process_rss_mib"],
                 **{k:v for k,v in t.items() if k!="updates"},
                 "update_timings":[{k:v for k,v in u.items() if k not in ("new_unit_ids","new_vocoder_unit_ids","new_token_ids")} for u in t["updates"]]}
