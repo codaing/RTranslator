@@ -4,6 +4,7 @@ invalidate reuse even with causal inner attention.
 """
 import argparse
 import json
+import gc
 from pathlib import Path
 import numpy as np
 import onnx
@@ -13,7 +14,7 @@ from encoder_cache_audit import attention_plan,expose,drift,future_mass
 def run(model,fixtures,out,chunk):
     model,fixtures,out=Path(model),Path(fixtures),Path(out)
     m=onnx.load(str(model),load_external_data=False)
-    plan=attention_plan(m)
+    plan=attention_plan(m,allow_chunk_mask=bool(chunk))
     selected=[plan[i] for i in (0,11,23)]
     temp=model.with_name(model.stem+".audit.onnx")
     onnx.save_model(expose(m,selected),str(temp))
@@ -21,16 +22,29 @@ def run(model,fixtures,out,chunk):
             "chunk_inner_frames":chunk,"cases":[]}
     try:
         o=ort.SessionOptions();o.intra_op_num_threads=4;o.inter_op_num_threads=1
+        manifest=json.loads((fixtures/"manifest.json").read_text())
+        refs={}
+        baseline=ort.InferenceSession(str(model),o,providers=["CPUExecutionProvider"])
+        for case in manifest["cases"]:
+            f=np.fromfile(fixtures/(case["case"]+".fbank"),dtype="<f4").reshape(-1,80)
+            for n in (256,320,512,576):
+                if n>len(f):raise ValueError("fixture shorter than audit prefix")
+                refs[case["case"],n]=baseline.run(["encoded"],{"fbank":f[None,:n,:]})[0]
+        del baseline;gc.collect()
         s=ort.InferenceSession(str(temp),o,providers=["CPUExecutionProvider"])
         names=["encoded"]+[l[k] for l in selected for k in ("q","kt","v","prob","context")]
-        manifest=json.loads((fixtures/"manifest.json").read_text())
         for case in manifest["cases"]:
             f=np.fromfile(fixtures/(case["case"]+".fbank"),dtype="<f4").reshape(-1,80)
             for before,after in ((256,320),(512,576)):
                 if after>len(f):raise ValueError("fixture shorter than audit prefix")
                 values=[]
                 for n in (before,after):
-                    values.append(dict(zip(names,s.run(names,{"fbank":f[None,:n,:]}))))
+                    value=dict(zip(names,s.run(names,{"fbank":f[None,:n,:]})))
+                    ref=refs[case["case"],n]
+                    if value["encoded"].shape!=ref.shape or not np.allclose(value["encoded"],ref,rtol=1e-4,atol=1e-5):
+                        raise ValueError("instrumentation perturbed encoder output")
+                    if not all(np.isfinite(v).all() for v in value.values()):raise ValueError("nonfinite output")
+                    values.append(value)
                 a,b=values;rows=[]
                 for l in selected:
                     q0,q1=a[l["q"]],b[l["q"]]
@@ -43,7 +57,7 @@ def run(model,fixtures,out,chunk):
                     for k,axis in (("q",2),("kt",3),("v",2),("context",2)):
                         sl=[slice(None)]*4;sl[axis]=slice(0,stable)
                         row[k]=drift(a[l[k]][tuple(sl)],b[l[k]],axis)
-                    if chunk and row["future_mass"]["max_mass"]>1e-7:
+                    if chunk and row["future_mass"]["max_mass"]!=0.:
                         raise ValueError("masked attention leaks future keys")
                     rows.append(row)
                 result["cases"].append({"case":case["case"],"before":before,"after":after,

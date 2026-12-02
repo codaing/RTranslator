@@ -29,6 +29,7 @@ def add_mask(model,targets,chunk):
         width=const("width",chunk,np.int64)
         row_axis=const("row_axis",[1],np.int64);col_axis=const("col_axis",[0],np.int64)
         neg=const("negative_inf",-np.inf,np.float32)
+        exact_zero=const("exact_zero",0.,np.float32)
         def emit(op,ins,out):
             nodes.append(h.make_node(op,ins,[p+out],name=p+out))
             return p+out
@@ -42,7 +43,13 @@ def add_mask(model,targets,chunk):
         kb=emit("Unsqueeze",[emit("Div",[k,width],"kb"),col_axis],"kcol")
         allowed=emit("LessOrEqual",[kb,qb],"allowed")
         node.input[0]=emit("Where",[allowed,logits,neg],"masked")
-        found.add(node.output[0]);nodes.append(node)
+        original=node.output[0]
+        # Keep the original tensor name for consumers and graph outputs. Some
+        # vector Softmax implementations produce tiny nonzero values even
+        # for -inf inputs; enforce the dependency mask on the result itself.
+        node.output[0]=p+"raw_softmax"
+        found.add(original);nodes.append(node)
+        nodes.append(h.make_node("Where",[allowed,node.output[0],exact_zero],[original],name=p+"exact"))
     if found!=names:raise ValueError("missing attention targets")
     del g.node[:];g.node.extend(nodes)
     return model

@@ -70,7 +70,7 @@ jobs:
           retention-days: 7
   score:
     needs: screen
-    if: always() && !cancelled()
+    if: needs.screen.result == 'success'
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     steps:
