@@ -53,3 +53,12 @@ A standard ARM64 CPU/CoreML benchmark app build also passed at [run 46810801712]
 ### Corrected prefix diagnostic CI
 
 The earlier full CPU/MLX prefix replay completed but its comparator hit a Python syntax error from an escaped newline in the source. Raw reports were uploaded, but that attempt is not a valid comparison. The corrected run is [46813203988](https://github.com/codaing/RTranslator/actions/runs/46813203988): source checks passed, and the MLX FP16 preflight passed with real MLX node execution and CPU fallback disabled. The original-model 256-frame replay and strict per-update speech parity comparison are running. Results are not yet available.
+
+
+### Prefix replay and MLX numerical diagnosis (2026-12-02)
+
+The first complete 256-frame prefix replay was far slower than real time. The non-capture hosted run measured CPU RTF 26.14 and MLX RTF 12.38; its serial paced-arrival estimate placed first audio at 100.5 s CPU / 61.5 s MLX for a 15.298 s clip, with 387.4 s / 177.0 s post-EOF tails. This is hosted ARM64, not physical M1, and not comparable to single-pass RTF.
+
+A final-prefix capture found exact text tokens across all six updates and exact UnitY2 characters/durations, but one acoustic unit differed (1301 vs 2411). Decoder feature NRMS was 0.139%; the competing UnitY2 logits were almost tied (top1/top2 margins 0.000106 CPU and 0.001655 MLX). Waveform NRMS was 9.55%. This is a near-tie sensitivity in acoustic-unit selection, not translation-text divergence. The MLX EP documents that CPU and MLX floating-point reductions are not bit-identical and long greedy outputs can diverge at near-tied logits.
+
+The next MLX diagnostic now captures the EP's claim/fallback summary and Perfetto trace, alongside ORT placement tracing. See [MLX placement workflow](https://github.com/codaing/RTranslator/actions/runs/46814892989). The follow-up will sweep decoder layer grouping and stable cross-attention cache behavior without changing model weights.
