@@ -10,13 +10,17 @@ def compare(root):
     a,c=[json.loads((root/p/"report.json").read_text()) for p in ("cpu","mlx-text")]
     keys=("model_manifest_sha256","pcm_sha256","input_seconds","ort","architecture","platform",
           "threads","schedule_frames","lifecycle","thread_pool_mode","token_sha256","unit_sha256","waveform_samples")
-    fields=("source_samples","frames","finished","new_audio_samples","new_token_ids","new_unit_ids")
+    fields=("source_samples","frames","finished","new_audio_samples","new_token_ids","new_unit_ids","new_vocoder_unit_ids")
     def signature(r):
         return [[u[k] for k in fields] for u in r["prefix_timeline"]["updates"]]
     def complete(r):
         t=r["prefix_timeline"]["updates"]
+        predicted=[x for u in t for x in u["new_unit_ids"]]
+        vocoded=[x for u in t for x in u["new_vocoder_unit_ids"]]
+        unit_hash=b.hashlib.sha256(np.asarray(predicted,dtype="<i8").tobytes()).hexdigest()
         return bool(t and t[-1]["finished"] and sum(u["new_audio_samples"] for u in t)==r["waveform_samples"]
-                    and sum(len(u["new_unit_ids"]) for u in t)==r["acoustic_units"]
+                    and len(predicted)==r["predicted_acoustic_units"] and unit_hash==r["unit_sha256"]
+                    and len(vocoded)==r["acoustic_units"]
                     and sum(len(u["new_token_ids"]) for u in t)==r["target_tokens"])
     x,y=[np.load(root/p/"waveform.npy",allow_pickle=False).astype(np.float64) for p in ("cpu","mlx-text")]
     nrms=float(np.linalg.norm(x-y)/max(np.linalg.norm(x),1e-12)) if x.shape==y.shape and x.size else None
@@ -29,9 +33,10 @@ def compare(root):
     def summary(r):
         t=r["prefix_timeline"]
         return {"processing_rtf":r["processing_rtf"],"encoder_calls":r["encoder_calls"],"stage_seconds":r["stage_seconds"],
+                "predicted_acoustic_units":r["predicted_acoustic_units"],"vocoder_acoustic_units":r["acoustic_units"],
                 "first_audio":r["first_audio"],"peak_process_rss_mib":r["peak_process_rss_mib"],
                 **{k:v for k,v in t.items() if k!="updates"},
-                "update_timings":[{k:v for k,v in u.items() if k not in ("new_unit_ids","new_token_ids")} for u in t["updates"]]}
+                "update_timings":[{k:v for k,v in u.items() if k not in ("new_unit_ids","new_vocoder_unit_ids","new_token_ids")} for u in t["updates"]]}
     result={"pass":bool(ok),"matched":matched,"exact_update_outputs":update_match,"waveform_nrms":nrms,
             "scope":"Offline serial replay; estimated paced arrivals, not live output. Provider registration only.",
             "cpu":summary(a),"mlx":summary(c)}

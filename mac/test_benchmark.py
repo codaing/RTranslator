@@ -29,7 +29,16 @@ class BenchmarkTest(unittest.TestCase):
         def row(seconds,compute,samples=0,eof=False):
             return {"source_samples":int(seconds*b.RATE),"processing_seconds":compute,
                     "new_audio_samples":samples,"finished":eof}
-        result=b.prefix_timeline([row(2,3,320),row(4,2),row(6,1,640,True)],6.)
+        updates=[row(2,3,320),row(4,2),row(6,1,640,True)]
+        updates[0]["new_unit_ids"]=[1,2]
+        updates[0]["new_vocoder_unit_ids"]=[1]
+        updates[1]["new_unit_ids"]=[3]
+        updates[1]["new_vocoder_unit_ids"]=[]
+        updates[2]["new_unit_ids"]=[4,5]
+        updates[2]["new_vocoder_unit_ids"]=[2,3,4]
+        result=b.prefix_timeline(updates,6.)
+        self.assertEqual(result["predicted_acoustic_units"],5)
+        self.assertEqual(result["vocoder_acoustic_units"],4)
         self.assertEqual(result["estimated_first_audio_seconds"],5.)
         self.assertTrue(result["estimated_first_audio_before_eof"])
         self.assertEqual(result["max_estimated_queue_wait_seconds"],1.)

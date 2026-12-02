@@ -310,6 +310,8 @@ def prefix_timeline(updates,input_seconds):
     each queued update runs in order without skipping or coalescing.
     """
     finish=0.;first=None;early=None;max_wait=0.
+    predicted_units=sum(len(u.get("new_unit_ids",())) for u in updates)
+    vocoder_units=sum(len(u.get("new_vocoder_unit_ids",())) for u in updates)
     for update in updates:
         arrival=update["source_samples"]/RATE
         start=max(finish,arrival)
@@ -323,7 +325,8 @@ def prefix_timeline(updates,input_seconds):
     return {"scope":"Estimated serial paced arrival, sessions already loaded; not live playback",
             "estimated_first_audio_seconds":first,"estimated_first_audio_before_eof":early,
             "estimated_final_finish_seconds":finish,"estimated_post_eof_tail_seconds":max(0.,finish-input_seconds),
-            "max_estimated_queue_wait_seconds":max_wait,"updates":updates}
+            "max_estimated_queue_wait_seconds":max_wait,"predicted_acoustic_units":predicted_units,
+            "vocoder_acoustic_units":vocoder_units,"updates":updates}
 
 def run(args,resident=None):
     out=Path(args.output).resolve();out.mkdir(parents=True,exist_ok=True)
@@ -369,14 +372,15 @@ def run(args,resident=None):
     capture_unit=getattr(args,"capture_unit_fixture",False)
     if capture_unit and args.schedule!=0:raise ValueError("Unit fixture capture requires EOF-only")
     unit_fixture=None
-    waves=[];unit_count=0;unit_ids=[];duration_start=0;first=None;final_eos=False;encoder_calls=0;decoder_calls=0
+    waves=[];unit_count=0;unit_ids=[];vocoder_unit_ids=[];duration_start=0;first=None;final_eos=False;encoder_calls=0;decoder_calls=0
     initial_load=0.;compute=0.;close=0.;decisions=[]
     updates=[];pending=None;sample_count=0
     def finish_update(now):
         if pending is None:return
-        update,started,previous_stage,previous_samples,previous_units,previous_tokens=pending
+        update,started,previous_stage,previous_samples,previous_units,previous_vocoder_units,previous_tokens=pending
         update.update(processing_seconds=now-started,new_audio_samples=sample_count-previous_samples,
-                      new_unit_ids=unit_ids[previous_units:],new_token_ids=tokens[previous_tokens:],
+                      new_unit_ids=unit_ids[previous_units:],new_vocoder_unit_ids=vocoder_unit_ids[previous_vocoder_units:],
+                      new_token_ids=tokens[previous_tokens:],
                       stage_seconds={k:stage[k]-previous_stage[k] for k in stage})
         updates.append(update)
     start=time.perf_counter()
@@ -395,7 +399,7 @@ def run(args,resident=None):
             if timeline_enabled:
                 finish_update(time.perf_counter())
                 pending=({"source_samples":consumed,"frames":count,"finished":finished},
-                         time.perf_counter(),dict(stage),sample_count,unit_count,len(tokens))
+                         time.perf_counter(),dict(stage),sample_count,len(unit_ids),len(vocoder_unit_ids),len(tokens))
             t=time.perf_counter()
             # Each frame starts at 160*n; retain only new frames, including
             # the 240-sample overlap. Never recompute an already seen frame.
@@ -457,7 +461,8 @@ def run(args,resident=None):
             if not len(audio):raise ValueError("Empty vocoder output")
             stage["vocoder"]+=time.perf_counter()-t;del v
             if args.lifecycle=="staged":sessions.close(VOC)
-            unit_count+=len(ids);waves.append(audio);sample_count+=len(audio)
+            unit_count+=len(ids);vocoder_unit_ids.extend(int(x) for x in ids)
+            waves.append(audio);sample_count+=len(audio)
             if first is None:first={"processing_seconds":time.perf_counter()-begin,"source_seconds":consumed/RATE,"before_eof":not finished}
             duration_start=len(dur) if finished else max(0,len(dur)-1)
         end=time.perf_counter()
@@ -496,7 +501,8 @@ def run(args,resident=None):
         "pcm_sha256":pcm_hash,"input_seconds":duration,"output_seconds":len(audio)/RATE,
         "target_tokens":len(tokens)-prefix_count,"token_sha256":h,"token_ids":tokens,"final_eos":final_eos,
         "reference_token_match":h==REFERENCE_TOKENS if pcm_hash==REFERENCE_PCM and args.schedule==0 else None,
-        "acoustic_units":unit_count,"unit_sha256":hashlib.sha256(np.asarray(unit_ids,dtype="<i8").tobytes()).hexdigest(),
+        "acoustic_units":unit_count,"predicted_acoustic_units":len(unit_ids),
+        "unit_sha256":hashlib.sha256(np.asarray(unit_ids,dtype="<i8").tobytes()).hexdigest(),
         "waveform_samples":len(audio),"waveform_sha256":hashlib.sha256(np.asarray(audio,dtype="<f4").tobytes()).hexdigest(),"waveform_rms":float(np.sqrt(np.mean(audio**2))) if len(audio) else 0.,
         "schedule_frames":args.schedule,"first_audio":first,"verify_seconds":verify_seconds,"initial_load_seconds":initial_load,
         "initial_load_by_model":{} if reused else dict(sessions.load_log),"resident_sessions_reused":reused,"processing_seconds":compute,"processing_rtf":compute/duration,"final_close_seconds":close,
