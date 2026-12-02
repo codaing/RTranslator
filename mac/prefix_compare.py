@@ -32,7 +32,8 @@ def prefix_boundary_diagnostic(cpu_path,mlx_path):
                             "mlx_top2_value":float(b["top2_values"][i]),
                             "cpu_margin":float(a["top1_values"][i]-a["top2_values"][i]),
                             "mlx_margin":float(b["top1_values"][i]-b["top2_values"][i]),
-                            "cpu_character_index":cpu_char,"mlx_character_index":mlx_char,\n                            "cpu_feature_row":cpu_row,"mlx_feature_row":mlx_row,
+                            "cpu_character_index":cpu_char,"mlx_character_index":mlx_char,
+                            "cpu_feature_row":cpu_row,"mlx_feature_row":mlx_row,
                             "feature_row_nrms_cpu_mapping":cpu_row_error,
                             "feature_row_nrms_mlx_mapping":mlx_row_error})
         nrms=float(np.linalg.norm(x-y)/max(np.linalg.norm(x),1e-12)) if x.shape==y.shape and x.size else None
