@@ -1,0 +1,69 @@
+name: Modular Mandarin ASR MT TTS ARM64 feasibility
+on:
+  push:
+    branches: [seamless-streaming]
+    paths:
+      - 'seamless-port/modular_pipeline.py'
+      - 'seamless-port/MODULAR-PIPELINE-EXPERIMENT.md'
+      - '.github/workflows/seamless-modular-pipeline.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: modular-pipeline-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  screen:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install ARM64 inference runtimes
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libsndfile1
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.5.1'
+          python -m pip install 'numpy==1.26.4' 'scipy==1.14.1' 'soundfile==0.13.1' \
+            'onnxruntime==1.20.1' 'ctranslate2==4.7.1' 'transformers==4.49.0' \
+            'sentencepiece==0.2.0' 'huggingface_hub==0.30.2' 'tokenizers==0.21.1' \
+            'sacrebleu==2.5.1' 'modelscope' 'funasr-onnx'
+          python - <<'PY'
+          import platform,torch,onnxruntime,ctranslate2
+          print("machine",platform.machine(),"torch",torch.__version__)
+          print("onnxruntime",onnxruntime.__version__,"ctranslate2",ctranslate2.__version__)
+          assert platform.machine().lower() in ("aarch64","arm64")
+          assert "int8" in ctranslate2.get_supported_compute_types("cpu")
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: causal-boundary-fixtures
+          run-id: '46578724041'
+          github-token: ${{ github.token }}
+          path: fixtures
+      - uses: actions/download-artifact@v4
+        with:
+          name: neon-ffn-full-pipeline-report
+          run-id: '46802976905'
+          github-token: ${{ github.token }}
+          path: baseline-artifact
+      - name: Fetch pinned M5 ONNX runtime source
+        run: |
+          git clone https://github.com/ASLP-lab/M5-TTS.git m5-tts
+          git -C m5-tts checkout 7b82cece14214243c444ae857260b60f41c169b7
+      - name: Run complete modular ASR MT TTS pipeline
+        run: |
+          set -euo pipefail
+          python -u seamless-port/modular_pipeline.py fixtures baseline-artifact reports m5-tts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: modular-mandarin-asr-mt-tts-report
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 7

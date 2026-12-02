@@ -41,3 +41,9 @@ All six cases must complete. Corpus chrF/BLEU must be within 2 points of the exi
 - Host ARM64 speed does not predict Pixel 9a speed.
 
 No Android integration, model import, APK, training, or physical-device test is authorized by this experiment.
+
+## Implementation status
+A host-only ARM64 workflow now exercises the full candidate stack rather than assuming published component metrics add up. It uses the existing six paired fixtures, the original system's A/B/A generated audio as a synthetic voice prompt, and the same SenseVoice model to evaluate baseline and candidate speech. M2M100 is converted to CTranslate2 INT8; M5-TTS uses its pinned FP32 ONNX bundle and cached codec path. The workflow reports ASR, MT, TTS, generated-speech ASR, full-pipeline RTF, first-audio delay, model-load time, and peak RSS. It is offline/chunked, not true simultaneous translation. It does not change Android code or production weights.
+
+## Storage and TTS caveat (verified against the published ONNX bundle)
+The complete M5-TTS-50M-ONNX bundle is approximately 1.86 GB, not 50 MB: the 50M figure describes the language-model component and excludes the codec. The published FP32 bundle includes a 457 MB codec decoder, 191 MB codec encoder, 280 MB depth-frame graph, 122 MB backbone, 266 MB text embeddings, and 67 MB audio embeddings. The published 0.653 RTF and 225 ms warm first-chunk figure are measured on four Intel Xeon Gold 6530 cores and exclude model loading/warmup; they are not Pixel estimates. The current Pixel units+vocoder stage is 3.355s on the 13.34s EOF test, so TTS alone is not expected to close the RTF gap. The value of this screen is whether the complete ASR+MT+TTS stack is faster and sufficiently accurate, not the 50M parameter headline.
