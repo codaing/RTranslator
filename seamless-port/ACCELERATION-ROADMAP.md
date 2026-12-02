@@ -56,3 +56,38 @@ A second viable route is replacing the checkpoint with a smaller pretrained stre
 - No APK/model-pack promotion based on synthetic throughput or host-only timing.
 
 **Current conclusion:** the remaining gap is architectural, not a missing small kernel. The next meaningful milestone is a trained cache-compatible encoder or a different pretrained streaming model. This roadmap does not authorize training, change the production checkpoint, or request a phone test.
+
+## New replacement candidate: modular ASR → MT → TTS
+
+A smaller modular stack is now a more practical pretrained-model screen than another kernel patch. It is not a drop-in equivalent to SeamlessStreaming and does not yet prove streaming behavior.
+
+| Stage | Candidate | Published facts | Main caveat |
+|---|---|---|---|
+| Mandarin ASR | SenseVoiceSmall | 234M parameters; Mandarin support; non-autoregressive; ONNX export and ARM64-compatible inference paths exist | Long audio is segmented; no stateful streaming guarantee |
+| Chinese→English MT | M2M100 418M | 418M parameters; supports zh→en; MIT license; CTranslate2 supports M2M100, ARM64 CPU and INT8 | Segment-by-segment translation can lose long-range context |
+| English TTS | M5-TTS | 50M main LM parameters excluding codec; Chinese/English; Apache-2.0 model card; ONNX CPU streaming and Android arm64 ONNX example | Published RTF 0.653 is on a 4-core Xeon, not Pixel; codec is additional |
+
+The main model components total about 702M parameters before the M5 codec, versus 2.5B for SeamlessStreaming. This parameter comparison is not a speed or memory result.
+
+Official references:
+- SenseVoice: https://github.com/QwenAudio/SenseVoice
+- M2M100: https://huggingface.co/facebook/m2m100_418M
+- CTranslate2 ARM64 and M2M100: https://opennmt.net/CTranslate2/hardware_support.html and https://opennmt.net/CTranslate2/guides/transformers.html
+- M5-TTS Android/ONNX and CPU streaming: https://github.com/ASLP-lab/M5-TTS
+
+### Host feasibility gate before Android work
+
+1. Use the existing six paired Mandarin fixtures; do not treat them as a long-form holdout.
+2. Run SenseVoice on each complete utterance with bounded input and preserve raw transcripts.
+3. Translate Chinese text to English using M2M100 converted to CTranslate2 INT8 on ARM64; report source and target tokens, latency and memory.
+4. Synthesize translated text with M5-TTS ONNX CPU, using the official permitted English voice prompt and matching transcript. Keep codec files and license notices.
+5. Re-ASR generated English audio and compare it with the M2M100 output; report text chrF/BLEU against the paired English references, per-case omissions, waveform duration, first chunk, and all three stage timings.
+6. Report total RTF including ASR, MT, TTS, frontend, model load separately, and peak RSS. Do not compare only the TTS RTF with the existing full pipeline.
+
+Screen gates: all six complete; no empty output; corpus chrF/BLEU no more than 2 points below the existing same-fixture baseline; no individual chrF drop greater than 10 points; no major omitted or hallucinated clause; generated-speech ASR must preserve the intended English translation; ARM64 host end-to-end RTF below 0.8 and peak RSS below the current 4.5 GiB host baseline. A pass only justifies a longer held-out speech test. It does not establish Pixel RTF or true simultaneous translation.
+
+### Streaming limitation
+
+SenseVoice's published long-audio path uses VAD or bounded overlapping windows; it does not document a persistent causal streaming cache. M2M100 translates text segments rather than an evolving audio prefix. The first prototype is therefore an offline/chunked architecture screen. Only after quality and speed pass should a separate experiment test clause-boundary segmentation, revision policy, and incremental M5 speech playback on long natural speech.
+
+No current Android path, production model, or existing checkpoint is changed by this proposal. Do not build an APK or request a Pixel test until the ARM64 host gate passes.
