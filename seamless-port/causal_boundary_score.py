@@ -10,6 +10,15 @@ def run(manifest,screen,out):
     tokenizer=load_unity_text_tokenizer("seamless_streaming_unity")
     cases={x["case"]:x for x in json.loads(Path(manifest).read_text())["cases"]}
     data=json.loads(Path(screen).read_text());rows=[]
+    expected={(label,mode) for c in cases.values() for label in [c["case"]]+[p["label"] for p in c["parts"]] for mode in ("baseline","causal")}
+    actual=[(r["label"],r["mode"]) for r in data["rows"]]
+    errors=[{k:r.get(k) for k in ("label","mode","error")} for r in data["rows"] if "report" not in r]
+    if set(actual)!=expected or len(actual)!=len(expected) or errors:
+        invalid={"status":"INVALID_INFERENCE","screen_pass":False,"expected_runs":len(expected),
+                 "actual_runs":len(actual),"errors":errors,"missing":[list(x) for x in sorted(expected-set(actual))]}
+        Path(out).write_text(json.dumps(invalid,indent=2)+"\n")
+        print(json.dumps(invalid),flush=True)
+        raise RuntimeError("incomplete inference; no valid comparative metrics")
     chrf=CHRF();bleu=BLEU(effective_order=True)
     for r in data["rows"]:
         d=r.get("report",{})
@@ -23,7 +32,7 @@ def run(manifest,screen,out):
         rows.append({k:v for k,v in r.items() if k!="report"}|{"text":text,"segment_texts":texts,
                     "chrf":chrf.sentence_score(text,[r["reference"]]).score,"complete":d.get("pass",False),
                     "reset_seconds":reset,"near_oracle_resets":near,"source_seconds":d.get("input_seconds"),
-                    "processing_seconds":d.get("processing_seconds"),"peak_rss_mib":d.get("peak_rss_mib"),
+                    "processing_seconds":d.get("processing_seconds"),"peak_rss_mib":d.get("peak_rss_mib"),"waveform_sha256":d.get("waveform_sha256"),
                     "first_audio":next((s["first_audio"] for s in d.get("segments",[]) if s["first_audio"]),None)})
     summary={}
     for kind in ("pair","single"):
@@ -48,9 +57,11 @@ def run(manifest,screen,out):
     ratio=cand["rtf"]/base["rtf"] if cand["rtf"] and base["rtf"] else None
     gate=bool(ratio is not None and ratio<=.75 and all(m["completed"]==m["count"] for m in summary.values())
               and cand["chrf"]>=base["chrf"]-2 and cand["bleu"]>=base["bleu"]-2
+              and all(not (next(x for x in rows if x["label"]==r["label"] and x["mode"]=="baseline")["first_audio"] or {}).get("before_eof") or (r["first_audio"] or {}).get("before_eof") for r in pairs)
               and all(d["chrf_delta"]>=-10 and d["first_audio_delta"] is not None and d["first_audio_delta"]<=1.28 for d in deltas)
               and cand["peak_rss_mib"]<=base["peak_rss_mib"]*1.1
               and summary["single_causal"]["reset_count"]==0
+              and all(r["waveform_sha256"]==next(x for x in rows if x["label"]==r["label"] and x["mode"]=="baseline")["waveform_sha256"] for r in rows if r["kind"]=="single" and r["mode"]=="causal")
               and cand["reset_count"]==cand["near_oracle_reset_count"]
               and all(len(r["near_oracle_resets"])<=1 for r in pairs))
     result={"scope":"fresh third disjoint-speaker paired regression, synthetic gap, decoded text only; no promotion",

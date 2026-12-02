@@ -14,45 +14,7 @@ concurrency:
   group: causal-boundary-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  prepare:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: actions/download-artifact@v4
-        with:
-          name: quality-diagnostic-report
-          run-id: '46566965281'
-          github-token: ${{ github.token }}
-          path: old
-      - uses: actions/download-artifact@v4
-        with:
-          name: fresh-boundary-fixtures
-          run-id: '46576650082'
-          github-token: ${{ github.token }}
-          path: previous
-      - name: Prepare third disjoint speaker set
-        run: |
-          python -m pip install 'huggingface_hub==0.34.4' 'pyarrow==20.0.0' 'numpy==1.26.4'
-          python -m unittest discover -s seamless-port -p test_boundary_screen.py
-          python -u seamless-port/causal_boundary_prepare.py fixtures old/manifest.json previous/manifest.json
-          mkdir -p java-out
-          javac -d java-out seamless/src/main/java/nie/translator/seamless/StreamingFbank.java seamless-port/FbankCli.java
-          for p in fixtures/*.pcm; do java -cp java-out FbankCli "$p" "${p%.pcm}.fbank"; done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: causal-boundary-fixtures
-          path: fixtures/
-          retention-days: 7
   mobile:
-    needs: prepare
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
@@ -60,10 +22,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install 'numpy==1.26.4' 'onnxruntime==1.30.0'
+      - name: Install runtime and exercise stride/rollover regression tests
+        run: |
+          python -m pip install 'numpy==1.26.4' 'onnxruntime==1.30.0'
+          python -m unittest discover -s seamless-port -p test_causal_boundary.py -v
       - uses: actions/download-artifact@v4
         with:
           name: causal-boundary-fixtures
+          run-id: '46578724041'
+          github-token: ${{ github.token }}
           path: fixtures
       - uses: actions/download-artifact@v4
         with:
@@ -101,6 +68,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: causal-boundary-fixtures
+          run-id: '46578724041'
+          github-token: ${{ github.token }}
           path: fixtures
       - uses: actions/download-artifact@v4
         with:

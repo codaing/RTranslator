@@ -31,15 +31,19 @@ def load_models(directory):
                                    "decoder.cached-step.onnx","units.onnx","vocoder.onnx")]
     return meta,layout,sessions,time.perf_counter()-t
 
-def run_context(loaded,features,source_pcm,offset,end,mode):
+def run_context(loaded,features,source_pcm,source_start,end,mode):
     enc_threads=down_threads=4
-    if end-offset<2:raise ValueError("insufficient remaining frames")
+    if not 0<=source_start<end<=len(features) or source_start%2 or end%2:
+        raise ValueError("invalid source frame interval")
+    if end-source_start<2:raise ValueError("insufficient remaining frames")
     meta,layout,(enc,proj,dec,unit,voc),load=loaded
     profile=mode
     proj_names=[x.name for x in proj.get_outputs()]
     def produce(count):
+        if not source_start<count<=end or (count-source_start)%2:
+            raise RuntimeError("invalid stride-two encoder prefix")
         t=time.perf_counter()
-        encoded=enc.run(["encoded"],{"fbank":features[None,offset:count,:]})[0]
+        encoded=enc.run(["encoded"],{"fbank":features[None,source_start:count,:]})[0]
         enc_s=time.perf_counter()-t;t=time.perf_counter()
         projected=dict(zip(proj_names,proj.run(proj_names,{"encoded":encoded})))
         return encoded,projected,enc_s,time.perf_counter()-t
@@ -47,7 +51,7 @@ def run_context(loaded,features,source_pcm,offset,end,mode):
     totals={k:0.0 for k in ("encoder","projection","decoder","units","vocoder","consumer_wait")}
     first_audio=None;final_eos=False
     start=time.perf_counter()
-    count=min(end,offset+192)
+    count=min(end,source_start+192)
     while True:
         t=time.perf_counter()
         encoded,projected,e,p=produce(count)
@@ -71,8 +75,8 @@ def run_context(loaded,features,source_pcm,offset,end,mode):
             totals["decoder"]+=time.perf_counter()-t
         # Only samples through the current frame hop are visible. Never
         # consult the next utterance, dataset labels, or future silence.
-        quiet=quiet_tail(source_pcm,count*160,offset*160)
-        reset=mode=="causal" and can_reset(finished,count-offset,len(tokens)-len(meta["prefix"]),
+        quiet=quiet_tail(source_pcm,count*160,source_start*160)
+        reset=mode=="causal" and can_reset(finished,count-source_start,len(tokens)-len(meta["prefix"]),
                                           first_audio is not None,tok==meta["eos"],prob,quiet)
         finished=finished or reset
         if finished:final_eos=tok==meta["eos"]
@@ -89,9 +93,9 @@ def run_context(loaded,features,source_pcm,offset,end,mode):
             totals["units"]+=time.perf_counter()-t
             d=durations[0]
             if cursor>len(d) or np.any(d<0) or int(d.sum())!=logits.shape[1]:raise RuntimeError("invalid unit durations")
-            offset=int(d[:cursor].sum())
-            if int(d.sum())-offset>=(1 if finished else 50):
-                ids=logits[0,offset:].argmax(-1)
+            unit_offset=int(d[:cursor].sum())
+            if int(d.sum())-unit_offset>=(1 if finished else 50):
+                ids=logits[0,unit_offset:].argmax(-1)
                 ids=(np.where((ids==1)|(ids==2),5,ids)-4).astype(np.int64)
                 if np.any(ids<0) or np.any(ids>=10000):raise RuntimeError("invalid acoustic unit")
                 t=time.perf_counter();pcm=voc.run(["waveform"],{"units":ids[None,:]})[0].reshape(-1)
@@ -108,14 +112,15 @@ def run_context(loaded,features,source_pcm,offset,end,mode):
     pcm=np.concatenate(waves) if waves else np.empty(0,np.float32)
     success=bool(final_eos and len(pcm)>=8000 and np.isfinite(pcm).all() and np.sqrt(np.mean(pcm**2))>1e-5 and first_audio)
     report={"pass":success,"profile":profile,"threads":[enc_threads,down_threads],"cpu_affinity":len(os.sched_getaffinity(0)),
-            "scope":"held-out preloaded-file screen; no live capture timing","input_seconds":(count-offset)/100,"start_frame":offset,"end_frame":count,"reset":reset,
-            "fbank_sha256":digest(features[offset:count]),"processing_seconds":elapsed,"processing_rtf":elapsed/(end/100),
+            "scope":"held-out preloaded-file screen; no live capture timing","input_seconds":(count-source_start)/100,"start_frame":source_start,"end_frame":count,"reset":reset,
+            "fbank_sha256":digest(features[source_start:count]),"processing_seconds":elapsed,"processing_rtf":elapsed/((count-source_start)/100),
             "load_seconds":load,"stage_seconds":totals,"peak_rss_mib":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,
             "first_audio":first_audio,"update_count":len(updates),"final_eos":final_eos,"token_ids":tokens,"samples":len(pcm),"updates":updates}
     return report,pcm
 
 
 def run(loaded,fbank,source_pcm,output,mode):
+    if mode not in ("baseline","causal"):raise ValueError("unknown mode")
     output=Path(output);output.mkdir(parents=True,exist_ok=True)
     features=np.fromfile(fbank,dtype="<f4").reshape(-1,80)
     raw=np.fromfile(source_pcm,dtype="<i2")
@@ -125,7 +130,7 @@ def run(loaded,fbank,source_pcm,output,mode):
     offset=0;segments=[];waves=[]
     while offset<end:
         report,wave=run_context(loaded,features,raw,offset,end,mode)
-        if report["start_frame"]!=offset or not offset<report["end_frame"]<=end:
+        if report["start_frame"]!=offset or not offset<report["end_frame"]<=end or report["end_frame"]%2:
             raise RuntimeError("noncontiguous source accounting")
         offset=report["end_frame"]
         segments.append(report);waves.append(wave)
@@ -137,6 +142,8 @@ def run(loaded,fbank,source_pcm,output,mode):
             "reset_frames":[r["end_frame"] for r in segments if r["reset"]],"segments":segments}
     if sum(r["end_frame"]-r["start_frame"] for r in segments)!=end:
         raise RuntimeError("source coverage mismatch")
-    np.save(output/"waveform.npy",np.concatenate(waves))
+    pcm=np.concatenate(waves)
+    result["waveform_sha256"]=digest(pcm)
+    np.save(output/"waveform.npy",pcm)
     (output/"report.json").write_text(json.dumps(result,indent=2)+"\n")
     return result
