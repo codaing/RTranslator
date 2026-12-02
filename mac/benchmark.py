@@ -330,6 +330,8 @@ def prefix_timeline(updates,input_seconds):
 
 def run(args,resident=None):
     out=Path(args.output).resolve();out.mkdir(parents=True,exist_ok=True)
+    if getattr(args,"capture_prefix_fixture",False) and not getattr(args,"prefix_timeline",False):
+        raise ValueError("Prefix fixture capture requires --prefix-timeline")
     if getattr(args,"prefix_timeline",False) and (args.schedule==0 or args.lifecycle!="persistent" or args.trace):
         raise ValueError("Prefix timeline requires persistent nonzero schedule with tracing off")
     if resident is not None and (args.lifecycle!="persistent" or args.trace or args.schedule!=0):
@@ -371,7 +373,7 @@ def run(args,resident=None):
     timeline_enabled=getattr(args,"prefix_timeline",False)
     capture_unit=getattr(args,"capture_unit_fixture",False)
     if capture_unit and args.schedule!=0:raise ValueError("Unit fixture capture requires EOF-only")
-    unit_fixture=None
+    unit_fixture=None;prefix_fixture=None
     waves=[];unit_count=0;unit_ids=[];vocoder_unit_ids=[];duration_start=0;first=None;final_eos=False;encoder_calls=0;decoder_calls=0
     initial_load=0.;compute=0.;close=0.;decisions=[]
     updates=[];pending=None;sample_count=0
@@ -447,6 +449,18 @@ def run(args,resident=None):
                 raise ValueError("Invalid unit duration context")
             offset=int(dur[:duration_start].sum());ids=logits[0,offset:].argmax(-1)
             ids=(np.where((ids==1)|(ids==2),5,ids)-4).astype(np.int64)
+            if getattr(args,"capture_prefix_fixture",False) and finished:
+                raw_logits=logits[0,offset:]
+                top1_ids=raw_logits.argmax(-1)
+                top1_values=np.take_along_axis(raw_logits,top1_ids[:,None],axis=-1).reshape(-1)
+                remaining=raw_logits.copy()
+                remaining[np.arange(len(top1_ids)),top1_ids]=-np.inf
+                top2_ids=remaining.argmax(-1)
+                top2_values=np.take_along_axis(raw_logits,top2_ids[:,None],axis=-1).reshape(-1)
+                prefix_fixture={"features":synth.copy(),"chars":chars.copy(),"char_lens":lengths.copy(),
+                                "durations":dur.copy(),"unit_ids":ids.copy(),"top1_ids":top1_ids.copy(),
+                                "top1_values":top1_values.copy(),"top2_ids":top2_ids.copy(),
+                                "top2_values":top2_values.copy()}
             if capture_unit:
                 unit_fixture={"features":synth,"chars":chars,"char_lens":lengths,"durations":dur,"unit_ids":ids}
             stage["units"]+=time.perf_counter()-t;del u,logits,synth
@@ -512,6 +526,9 @@ def run(args,resident=None):
     if capture_unit:
         if unit_fixture is None:raise RuntimeError("No UnitY2 fixture captured")
         np.savez(out/"unit-fixture.npz",**unit_fixture)
+    if getattr(args,"capture_prefix_fixture",False):
+        if prefix_fixture is None:raise RuntimeError("No final prefix UnitY2 fixture captured")
+        np.savez(out/"prefix-fixture.npz",**prefix_fixture)
     if len(audio):
         np.save(out/"waveform.npy",audio)
         with wave.open(str(out/"translation.wav"),"wb") as f:
@@ -576,6 +593,7 @@ def parser():
     p.add_argument("--quiet",action="store_true");p.add_argument("--require-coreml-placement",action="store_true")
     p.add_argument("--capture-unit-fixture",action="store_true",help="CI-only EOF unit boundary capture")
     p.add_argument("--prefix-timeline",action="store_true",help="Record offline prefix update timings and paced-arrival estimate")
+    p.add_argument("--capture-prefix-fixture",action="store_true",help="Capture final prefix UnitY2 features and top-two logits for parity diagnosis")
     p.add_argument("--resident-aba",action="store_true",help="Run original WAV, shorter segment, original WAV in resident sessions")
     p.add_argument("--mlx-self-test",action="store_true")
     p.add_argument("--self-test",action="store_true")

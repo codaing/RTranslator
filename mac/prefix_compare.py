@@ -5,6 +5,34 @@ import sys
 import numpy as np
 import benchmark as b
 
+def prefix_boundary_diagnostic(cpu_path,mlx_path):
+    with np.load(cpu_path,allow_pickle=False) as a, np.load(mlx_path,allow_pickle=False) as b:
+        x=a["features"].astype(np.float64);y=b["features"].astype(np.float64)
+        ids_a=a["unit_ids"];ids_b=b["unit_ids"]
+        row_nrms=(np.linalg.norm(x[0]-y[0],axis=-1)/
+                  np.maximum(np.linalg.norm(x[0],axis=-1),1e-12)) if x.shape==y.shape else None
+        mismatch=np.flatnonzero(ids_a!=ids_b) if ids_a.shape==ids_b.shape else np.array([],dtype=np.int64)
+        details=[]
+        for i in mismatch:
+            details.append({"index":int(i),"cpu_unit":int(ids_a[i]),"mlx_unit":int(ids_b[i]),
+                            "cpu_top1_id":int(a["top1_ids"][i]),"mlx_top1_id":int(b["top1_ids"][i]),
+                            "cpu_top1_value":float(a["top1_values"][i]),"cpu_top2_id":int(a["top2_ids"][i]),
+                            "cpu_top2_value":float(a["top2_values"][i]),
+                            "mlx_top1_value":float(b["top1_values"][i]),"mlx_top2_id":int(b["top2_ids"][i]),
+                            "mlx_top2_value":float(b["top2_values"][i]),
+                            "cpu_margin":float(a["top1_values"][i]-a["top2_values"][i]),
+                            "mlx_margin":float(b["top1_values"][i]-b["top2_values"][i]),
+                            "feature_row_nrms":None if row_nrms is None else float(row_nrms[i])})
+        nrms=float(np.linalg.norm(x-y)/max(np.linalg.norm(x),1e-12)) if x.shape==y.shape and x.size else None
+        return {"feature_shape_cpu":list(x.shape),"feature_shape_mlx":list(y.shape),
+                "feature_nrms":nrms,"feature_max_abs":float(np.max(np.abs(x-y))) if x.shape==y.shape and x.size else None,
+                "feature_row_nrms_max":float(np.max(row_nrms)) if row_nrms is not None and row_nrms.size else None,
+                "chars_exact":bool(np.array_equal(a["chars"],b["chars"])),
+                "char_lens_exact":bool(np.array_equal(a["char_lens"],b["char_lens"])),
+                "durations_exact":bool(np.array_equal(a["durations"],b["durations"])),
+                "unit_ids_exact":bool(np.array_equal(ids_a,ids_b)),
+                "unit_id_mismatches":details}
+
 def compare(root):
     root=Path(root)
     a,c=[json.loads((root/p/"report.json").read_text()) for p in ("cpu","mlx-text")]
@@ -37,7 +65,8 @@ def compare(root):
                 "first_audio":r["first_audio"],"peak_process_rss_mib":r["peak_process_rss_mib"],
                 **{k:v for k,v in t.items() if k!="updates"},
                 "update_timings":[{k:v for k,v in u.items() if k not in ("new_unit_ids","new_vocoder_unit_ids","new_token_ids")} for u in t["updates"]]}
-    result={"pass":bool(ok),"matched":matched,"exact_update_outputs":update_match,"waveform_nrms":nrms,
+    boundary=prefix_boundary_diagnostic(root/"cpu"/"prefix-fixture.npz",root/"mlx-text"/"prefix-fixture.npz")
+    result={"pass":bool(ok),"matched":matched,"exact_update_outputs":update_match,"waveform_nrms":nrms,\n            "final_prefix_unit_boundary":boundary,
             "scope":"Offline serial replay; estimated paced arrivals, not live output. Provider registration only.",
             "cpu":summary(a),"mlx":summary(c)}
     (root/"comparison.json").write_text(json.dumps(result,indent=2)+"\n")
