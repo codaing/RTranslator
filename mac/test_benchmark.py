@@ -37,7 +37,7 @@ class BenchmarkTest(unittest.TestCase):
         updates[2]["new_unit_ids"]=[4,5]
         updates[2]["new_vocoder_unit_ids"]=[2,3,4]
         result=b.prefix_timeline(updates,6.)
-        self.assertEqual(result["predicted_acoustic_units"],5)
+        self.assertEqual(result["committed_acoustic_units"],5)
         self.assertEqual(result["vocoder_acoustic_units"],4)
         self.assertEqual(result["estimated_first_audio_seconds"],5.)
         self.assertTrue(result["estimated_first_audio_before_eof"])
