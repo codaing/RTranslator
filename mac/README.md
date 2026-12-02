@@ -48,3 +48,8 @@ The 256-frame offline prefix diagnostic now records committed acoustic-unit IDs 
 Source checks passed on commit 18da6e0 (80 tests, 2 skipped). The latest corrected original-model CPU/MLX prefix replay is running in [GitHub Actions](https://github.com/codaing/RTranslator/actions/runs/46810801641). It is a paced-arrival estimate from offline update timings, not live microphone capture or playback.
 
 A standard ARM64 CPU/CoreML benchmark app build also passed at [run 46810801712](https://github.com/codaing/RTranslator/actions/runs/46810801712), artifact 15571231200. It bundles ORT 1.30.0 and is not the separate MLX experimental app; retain v0.2.0 for the physical MLX diagnostic.
+
+
+### Corrected prefix diagnostic CI
+
+The earlier full CPU/MLX prefix replay completed but its comparator hit a Python syntax error from an escaped newline in the source. Raw reports were uploaded, but that attempt is not a valid comparison. The corrected run is [46813203988](https://github.com/codaing/RTranslator/actions/runs/46813203988): source checks passed, and the MLX FP16 preflight passed with real MLX node execution and CPU fallback disabled. The original-model 256-frame replay and strict per-update speech parity comparison are running. Results are not yet available.

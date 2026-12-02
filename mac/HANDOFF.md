@@ -164,3 +164,10 @@ Mac app: same model folder, 1.wav, One pass: EOF only (not streaming), CPU only 
 - Latest corrected prefix replay run 46810801641 is in progress, with same original projected model, pinned public Mandarin fixture, persistent four-thread CPU and MLX text profiles, 256-frame updates, no tracing. It reports per-update stage times and serial paced-arrival estimates, not live mic/playback. Older duplicate diagnostic runs from earlier commits are also in progress/queued; only the latest run with commit 18da6e0 is authoritative for corrected unit accounting.
 - Main macOS workflow path filter now tracks source/build inputs rather than all mac/** files, so HANDOFF/README-only edits no longer cancel or restart app builds.
 - Physical M1 A/B/A report and next one-shot traced MLX placement diagnostic remain as recorded above. No new app/model download requested; no performance or live-streaming claim.
+
+
+## Prefix diagnostic CI correction (2026-12-02)
+
+- Corrected prefix-comparator source after first full replay successfully completed both CPU and MLX benchmark runs but the comparison step failed on a literal escaped newline in a Python tuple declaration. This was a comparator syntax failure, not model inference, provider, or numerical parity failure. Artifact from failed attempt 46810801641 (15571947704) contains CPU/MLX raw reports and waveform files but no valid comparison; do not treat it as accepted parity.
+- Current authoritative corrected attempt: run 46813203988, commit 56449c9. Source checks 46813203920 passed. MLX preflight passed: actual FP16 MatMul assigned to MLX EP, no CPU fallback, numerical NRMS gate passed. Original model restored from cache; pinned fixture prepared; paired persistent 4-thread CPU/MLX 256-frame prefix replay is currently running. Await comparator and artifact before drawing performance conclusions.
+- Separate baseline app build 46813204033 is queued and does not affect MLX experiment. Keep physical M1 provider trace diagnostic pending; no new app/model download required. Do not interpret paced-arrival simulation as live microphone or playback.
