@@ -39,3 +39,12 @@ If PyInstaller reports "slice is not valid mach-o file" while loading _internal/
 The v0.2.0 Resident A/B/A report passed its offline repeat and session-reuse checks. Physical M1 results: cold A RTF 2.380, different-length B RTF 2.497, repeated A RTF 2.007, duration-weighted aggregate RTF 2.270. The A repeat is byte-identical to the cold A, but the repeated RTF is still slower than the earlier single-run 1.511 result; the tests were not thermally controlled. The report is EOF-only: no audio was emitted before EOF. Model load (17.58 s cold) is excluded from processing RTF. Peak process RSS was 1.13 GiB, not total unified-memory use.
 
 The report ran with profiling off. MLX EP is registered on the two decoder graphs, but physical MLX node events are zero/unavailable in this run. To verify physical placement, run one non-timed single-utterance MLX diagnostic with **Trace ORT provider execution checked** (do not enable Resident A/B/A). Keep persistent, EOF-only, four threads, quiet off, same 1.wav and model. Copy report; use MLX node events only to confirm placement, not timing. Do not download a new app or model.
+
+
+### Prefix replay accounting and latest CI (2026-12-02)
+
+The 256-frame offline prefix diagnostic now records committed acoustic-unit IDs separately from the IDs actually passed to the vocoder. A successful run requires exact equality, exact per-update CPU/MLX token and unit outputs, complete EOS, emitted-sample accounting, final unit hash, and waveform NRMS <=2%. This is an instrumentation invariant; the existing control flow already commits units only after the minimum-output threshold.
+
+Source checks passed on commit 18da6e0 (80 tests, 2 skipped). The latest corrected original-model CPU/MLX prefix replay is running in [GitHub Actions](https://github.com/codaing/RTranslator/actions/runs/46810801641). It is a paced-arrival estimate from offline update timings, not live microphone capture or playback.
+
+A standard ARM64 CPU/CoreML benchmark app build also passed at [run 46810801712](https://github.com/codaing/RTranslator/actions/runs/46810801712), artifact 15571231200. It bundles ORT 1.30.0 and is not the separate MLX experimental app; retain v0.2.0 for the physical MLX diagnostic.
