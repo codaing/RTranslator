@@ -66,7 +66,8 @@ def compare(root):
                 **{k:v for k,v in t.items() if k!="updates"},
                 "update_timings":[{k:v for k,v in u.items() if k not in ("new_unit_ids","new_vocoder_unit_ids","new_token_ids")} for u in t["updates"]]}
     boundary=prefix_boundary_diagnostic(root/"cpu"/"prefix-fixture.npz",root/"mlx-text"/"prefix-fixture.npz")
-    result={"pass":bool(ok),"matched":matched,"exact_update_outputs":update_match,"waveform_nrms":nrms,\n            "final_prefix_unit_boundary":boundary,
+    result={"pass":bool(ok),"matched":matched,"exact_update_outputs":update_match,"waveform_nrms":nrms,
+            "final_prefix_unit_boundary":boundary,
             "scope":"Offline serial replay; estimated paced arrivals, not live output. Provider registration only.",
             "cpu":summary(a),"mlx":summary(c)}
     (root/"comparison.json").write_text(json.dumps(result,indent=2)+"\n")
