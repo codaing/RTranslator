@@ -1,0 +1,107 @@
+name: Chunk-causal encoder architecture feasibility
+on:
+  push:
+    branches: [seamless-streaming]
+    paths:
+      - 'seamless-port/chunk_attention_*.py'
+      - 'seamless-port/test_chunk_attention.py'
+      - '.github/workflows/seamless-chunk-attention.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: chunk-attention-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  screen:
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0,32,64]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test dynamic masking before model download
+        run: |
+          python -m pip install 'numpy==1.26.4' 'onnx==1.20.1' 'onnxruntime==1.30.0'
+          python -m unittest discover -s seamless-port -p test_chunk_attention.py -v
+      - uses: actions/download-artifact@v4
+        with:
+          name: causal-boundary-fixtures
+          run-id: '46578724041'
+          github-token: ${{ github.token }}
+          path: fixtures
+      - uses: actions/download-artifact@v4
+        with:
+          name: Seamless-projected-FP16-model-pack-EXPERIMENTAL
+          run-id: '46083582838'
+          github-token: ${{ github.token }}
+          path: base-artifact
+      - name: Verify original model and create attention-only candidate
+        run: |
+          set -euo pipefail
+          INNER=$(find base-artifact -name 'seamless-projected-fp16-experimental.zip' -print -quit)
+          test -n "$INNER"
+          mkdir -p models report
+          unzip -q "$INNER" -d models
+          rm -rf base-artifact
+          echo '155a98d195871cb43d7b4e025033948037c390bec8e6338617ec83c90c015107  models/sha256.json' | sha256sum -c -
+          if [ "${{ matrix.chunk }}" != 0 ]; then
+            python -u seamless-port/chunk_attention_mask.py models/encoder.int8.onnx models/encoder.chunk${{ matrix.chunk }}.onnx --chunk ${{ matrix.chunk }}
+          fi
+      - name: Audit completed inner-layer attention chunks
+        run: |
+          MODEL=models/encoder.int8.onnx
+          if [ "${{ matrix.chunk }}" != 0 ]; then MODEL=models/encoder.chunk${{ matrix.chunk }}.onnx; fi
+          python -u seamless-port/chunk_attention_audit.py "$MODEL" fixtures report/audit.json --chunk ${{ matrix.chunk }}
+      - name: Full S2ST quality regression, no cache reuse
+        run: python -u seamless-port/chunk_attention_screen.py models fixtures report --chunk ${{ matrix.chunk }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chunk-${{ matrix.chunk }}
+          path: report/
+          if-no-files-found: warn
+          retention-days: 7
+  score:
+    needs: screen
+    if: always() && !cancelled()
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - uses: actions/download-artifact@v4
+        with:
+          name: causal-boundary-fixtures
+          run-id: '46578724041'
+          github-token: ${{ github.token }}
+          path: fixtures
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          path: reports
+      - name: Decode and score against the original context
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsndfile1
+          python -m pip install 'numpy<2' 'torch==2.1.1' 'torchaudio==2.1.1' --extra-index-url https://download.pytorch.org/whl/cpu
+          python -m pip install 'fairseq2==0.2.1' --extra-index-url https://fair.pkg.atmeta.com/fairseq2/whl/pt2.1.1/cpu
+          git clone https://github.com/facebookresearch/seamless_communication.git /tmp/meta-seamless
+          git -C /tmp/meta-seamless checkout 9a081e935c29c6b1e0e05bcbf3fcb623ad306524
+          python -m pip install -e /tmp/meta-seamless 'sacrebleu==2.5.1' 'numpy<2'
+          python -u seamless-port/chunk_attention_score.py fixtures/manifest.json reports chunk-comparison.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chunk-attention-comparison
+          path: chunk-comparison.json
+          if-no-files-found: warn
+          retention-days: 7
