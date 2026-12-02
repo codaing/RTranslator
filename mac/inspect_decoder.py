@@ -3,8 +3,6 @@
 import argparse
 import json
 from pathlib import Path
-import onnx
-from onnx import TensorProto, numpy_helper
 
 def shape_of(value):
     dims=[]
@@ -36,11 +34,16 @@ def small_value(value):
     if value is None:return None
     a=value if hasattr(value,"shape") else None
     if a is None:return value
-    arr=numpy_helper.to_array(a) if hasattr(a,"data_type") else a
+    if hasattr(a,"data_type"):
+        from onnx import numpy_helper
+        arr=numpy_helper.to_array(a)
+    else:arr=a
     if arr.size<=128:return arr.tolist()
     return {"shape":list(arr.shape),"dtype":str(arr.dtype),"elements":int(arr.size)}
 
 def inspect(model_path):
+    import onnx
+    from onnx import TensorProto, numpy_helper
     model=onnx.load(str(model_path),load_external_data=False)
     inference_error=None
     try:
