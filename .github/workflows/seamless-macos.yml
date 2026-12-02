@@ -3,7 +3,10 @@ on:
   push:
     branches: [seamless-streaming]
     paths:
-      - 'mac/**'
+      - 'mac/*.py'
+      - 'mac/main.swift'
+      - 'mac/Info.plist'
+      - 'mac/requirements.txt'
       - '.github/workflows/seamless-macos.yml'
       - 'seamless/src/main/java/nie/translator/seamless/StreamingFbank.java'
   workflow_dispatch:
