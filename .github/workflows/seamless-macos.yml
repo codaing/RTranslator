@@ -99,11 +99,11 @@ jobs:
           unzip -q model-artifact/seamless-projected-fp16-experimental.zip -d models
           rm -rf model-artifact
       - name: Inspect decoder Pow operators
-        run: python mac/inspect_decoder.py models/decoder.cached-step.onnx | tee decoder-pow-inspection.txt
+        run: python mac/inspect_decoder.py models/decoder.cached-step.onnx --json decoder-graph-report.json | tee decoder-pow-inspection.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Seamless-decoder-Pow-inspection
-          path: decoder-pow-inspection.txt
+          name: Seamless-decoder-graph-inspection
+          path: |\n            decoder-pow-inspection.txt\n            decoder-graph-report.json
           retention-days: 14
       - name: Cache exact projected model
         if: always() && steps.model-cache.outputs.cache-hit != 'true' && hashFiles('models/sha256.json') != ''
