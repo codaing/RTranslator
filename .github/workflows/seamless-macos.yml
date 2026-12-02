@@ -98,8 +98,10 @@ jobs:
           mkdir models
           unzip -q model-artifact/seamless-projected-fp16-experimental.zip -d models
           rm -rf model-artifact
-      - name: Inspect decoder Pow operators
-        run: python mac/inspect_decoder.py models/decoder.cached-step.onnx --json decoder-graph-report.json | tee decoder-pow-inspection.txt
+      - name: Inspect decoder zero-length slices and Pow operators
+        run: |
+          set -euo pipefail
+          python mac/inspect_decoder.py models/decoder.cached-step.onnx --json decoder-graph-report.json | tee decoder-pow-inspection.txt
       - uses: actions/upload-artifact@v4
         with:
           name: Seamless-decoder-graph-inspection
