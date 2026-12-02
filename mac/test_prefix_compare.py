@@ -20,6 +20,7 @@ class PrefixBoundaryTest(unittest.TestCase):
             self.assertEqual(r["unit_id_mismatches"][0]["index"],1)
             self.assertAlmostEqual(r["unit_id_mismatches"][0]["cpu_margin"],0.1)
             self.assertAlmostEqual(r["feature_nrms"],0.001)
+            self.assertEqual(r["unit_id_mismatches"][0]["cpu_character_index"],0)
             self.assertEqual(r["unit_id_mismatches"][0]["cpu_feature_row"],0)
             self.assertAlmostEqual(r["unit_id_mismatches"][0]["feature_row_nrms_cpu_mapping"],0.001)
 

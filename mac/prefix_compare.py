@@ -14,14 +14,16 @@ def prefix_boundary_diagnostic(cpu_path,mlx_path):
         mismatch=np.flatnonzero(ids_a!=ids_b) if ids_a.shape==ids_b.shape else np.array([],dtype=np.int64)
         details=[]
         def feature_row(data,index):
-            if row_nrms is None:return None,None
+            if row_nrms is None:return None,None,None
             durations=np.asarray(data["durations"]).reshape(-1)
+            char_lens=np.asarray(data["char_lens"]).reshape(-1)
             offset=int(data["duration_offset"])
-            row=int(np.searchsorted(np.cumsum(durations),offset+int(index),side="right"))
-            return row,(float(row_nrms[row]) if row<len(row_nrms) else None)
+            char_index=int(np.searchsorted(np.cumsum(durations),offset+int(index),side="right"))
+            row=int(np.searchsorted(np.cumsum(char_lens),char_index,side="right"))
+            return char_index,row,(float(row_nrms[row]) if row<len(row_nrms) else None)
         for i in mismatch:
-            cpu_row,cpu_row_error=feature_row(a,i)
-            mlx_row,mlx_row_error=feature_row(b,i)
+            cpu_char,cpu_row,cpu_row_error=feature_row(a,i)
+            mlx_char,mlx_row,mlx_row_error=feature_row(b,i)
             details.append({"index":int(i),"cpu_unit":int(ids_a[i]),"mlx_unit":int(ids_b[i]),
                             "cpu_top1_id":int(a["top1_ids"][i]),"mlx_top1_id":int(b["top1_ids"][i]),
                             "cpu_top1_value":float(a["top1_values"][i]),"cpu_top2_id":int(a["top2_ids"][i]),
@@ -30,7 +32,7 @@ def prefix_boundary_diagnostic(cpu_path,mlx_path):
                             "mlx_top2_value":float(b["top2_values"][i]),
                             "cpu_margin":float(a["top1_values"][i]-a["top2_values"][i]),
                             "mlx_margin":float(b["top1_values"][i]-b["top2_values"][i]),
-                            "cpu_feature_row":cpu_row,"mlx_feature_row":mlx_row,
+                            "cpu_character_index":cpu_char,"mlx_character_index":mlx_char,\n                            "cpu_feature_row":cpu_row,"mlx_feature_row":mlx_row,
                             "feature_row_nrms_cpu_mapping":cpu_row_error,
                             "feature_row_nrms_mlx_mapping":mlx_row_error})
         nrms=float(np.linalg.norm(x-y)/max(np.linalg.norm(x),1e-12)) if x.shape==y.shape and x.size else None
