@@ -95,8 +95,10 @@ def run(fixtures,baseline_artifact,out,m5_repo):
     sense_quant=Path(sense_dir)/"model_quant.onnx"
     asr_export_s=0.0
     if not sense_quant.is_file():
-        export_code=("import sys\nfrom funasr_onnx import SenseVoiceSmall\n"
-                     "SenseVoiceSmall(sys.argv[1],batch_size=1,quantize=True)\n")
+        export_code="""import sys
+from funasr_onnx import SenseVoiceSmall
+SenseVoiceSmall(sys.argv[1],batch_size=1,quantize=True)
+"""
         t=time.perf_counter()
         subprocess.run([sys.executable,"-c",export_code,str(sense_dir)],check=True)
         asr_export_s=time.perf_counter()-t
