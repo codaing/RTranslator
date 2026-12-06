@@ -14,6 +14,13 @@ def file_digest(path):
         for b in iter(lambda:f.read(8<<20),b""):h.update(b)
     return h.hexdigest()
 def rss():return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024
+def rss_current_mib():
+    try:
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith("VmRSS:"):return int(line.split()[1])/1024
+    except (OSError,ValueError,IndexError):
+        pass
+    return None
 def as_text(result,postprocess):
     if isinstance(result,(list,tuple)):
         if not result:raise ValueError("empty ASR result")
@@ -37,7 +44,8 @@ def translate(translator,tokenizer,text):
     tokenizer.src_lang="zh"
     source=tokenizer.convert_ids_to_tokens(tokenizer.encode(text))
     prefix=[tokenizer.lang_code_to_token["en"]]
-    result=translator.translate_batch([source],target_prefix=[prefix],beam_size=1,max_decoding_length=160)
+    result=translator.translate_batch([source],target_prefix=[prefix],beam_size=1,max_decoding_length=96,
+                                      repetition_penalty=1.1,no_repeat_ngram_size=3)
     ids=result[0].hypotheses[0][1:]
     value=tokenizer.decode(tokenizer.convert_tokens_to_ids(ids),skip_special_tokens=True).strip()
     if not value:raise ValueError("empty M2M100 translation")
@@ -57,6 +65,7 @@ def english_normalize(text,*,lang="English",accent=None,cache_dir=None):
 def run(fixtures,baseline_artifact,out,m5_repo):
     fixtures,baseline_artifact,out,m5_repo=map(Path,(fixtures,baseline_artifact,out,m5_repo))
     out.mkdir(parents=True,exist_ok=True)
+    memory_stages={}
     manifest=json.loads((fixtures/"manifest.json").read_text())
     if len(manifest.get("cases",[]))!=6:raise ValueError("expected six paired fixtures")
     screens=[p for p in baseline_artifact.rglob("screen.json") if p.parent.name=="baseline-a"]
@@ -82,7 +91,10 @@ def run(fixtures,baseline_artifact,out,m5_repo):
     from funasr_onnx import SenseVoiceSmall
     from funasr_onnx.utils.postprocess_utils import rich_transcription_postprocess
     t=time.perf_counter();sense_dir=snapshot_download("iic/SenseVoiceSmall")
-    asr=SenseVoiceSmall(sense_dir,batch_size=1,quantize=True);asr_load=time.perf_counter()-t
+    asr_download_s=time.perf_counter()-t
+    t=time.perf_counter();asr=SenseVoiceSmall(sense_dir,batch_size=1,quantize=True)
+    asr_init_s=time.perf_counter()-t
+    memory_stages["after_sensevoice_load"]=rss_current_mib()
 
     # Transcribe all baseline samples first and choose the clearest English
     # reference prompt rather than assuming the first fixture is best.
@@ -100,10 +112,12 @@ def run(fixtures,baseline_artifact,out,m5_repo):
     prompt_text=english_normalize(baseline_text_by_case[prompt_case],lang="English")
     prompt_asr_s=baseline_asr_times[prompt_case]
     if not any(ch.isascii() and ch.isalpha() for ch in prompt_text):raise ValueError("voice prompt ASR is not English")
+    memory_stages["after_baseline_asr"]=rss_current_mib()
 
     from transformers import AutoTokenizer
     import ctranslate2
-    ct2_dir=Path(os.environ.get("RUNNER_TEMP","/tmp"))/"m2m100-418-int8"
+    ct2_dir=Path.home()/".cache"/"ctranslate2"/"m2m100-418-int8"
+    ct2_dir.parent.mkdir(parents=True,exist_ok=True)
     t=time.perf_counter()
     if not (ct2_dir/"model.bin").is_file():
         subprocess.run(["ct2-transformers-converter","--model","facebook/m2m100_418M",
@@ -114,6 +128,7 @@ def run(fixtures,baseline_artifact,out,m5_repo):
     translator=ctranslate2.Translator(str(ct2_dir),device="cpu",compute_type="int8",
                                       inter_threads=1,intra_threads=4)
     mt_load_s=time.perf_counter()-t
+    memory_stages["after_m2m100_load"]=rss_current_mib()
 
     sys.path.insert(0,str(m5_repo))
     from infer_onnx import M5Onnx
@@ -123,6 +138,7 @@ def run(fixtures,baseline_artifact,out,m5_repo):
     tts=M5Onnx("ASLP-lab/M5-TTS-50M-ONNX",threads=4,codec_mode="cached",
                revision="6a00949",verify=True,device="cpu")
     tts_load_s=time.perf_counter()-t
+    memory_stages["after_m5_tts_load"]=rss_current_mib()
 
     rows=[]
     for c in manifest["cases"]:
@@ -177,12 +193,16 @@ def run(fixtures,baseline_artifact,out,m5_repo):
     pipeline_total=sum(r["pipeline_seconds"] for r in rows)
     baseline_total=sum(r["baseline_processing_seconds"] for r in rows)
     baseline_input=sum(r["baseline_input_seconds"] for r in rows)
+    memory_stages["after_pipeline"]=rss_current_mib()
     result={"scope":"ARM64 host offline/chunked alternative; no Pixel or simultaneous-translation claim",
+      "translation_decode":{"beam_size":1,"max_decoding_length":96,
+        "repetition_penalty":1.1,"no_repeat_ngram_size":3},
       "models":{"sensevoice":"ModelScope iic/SenseVoiceSmall resolved snapshot",
         "m2m100":"facebook/m2m100_418M -> CTranslate2 INT8",
         "m5_tts":"ASLP-lab/M5-TTS-50M-ONNX@6a00949",
         "m5_code":"ASLP-lab/M5-TTS@7b82cece14214243c444ae857260b60f41c169b7"},
-      "model_load_seconds":{"sensevoice":asr_load,"m2m100_conversion":convert_s,
+      "model_load_seconds":{"sensevoice_download":asr_download_s,"sensevoice_onnx_export_and_load":asr_init_s,
+        "m2m100_conversion":convert_s,
         "m2m100_runtime":mt_load_s,"m5_tts":tts_load_s,"prompt_asr":prompt_asr_s},
       "baseline":{"processing_seconds":baseline_total,"source_seconds":baseline_input,
         "rtf":baseline_total/baseline_input,"spoken_asr":base_metrics},
@@ -190,7 +210,7 @@ def run(fixtures,baseline_artifact,out,m5_repo):
         "rtf":pipeline_total/source_total,"source_asr_chrf":source_chrf,
         "translation":mt_metrics,"spoken_audio_asr":audio_metrics,
         "tts_eos":sum(bool(r["tts_stats"].get("eos")) for r in rows),
-        "count":len(rows),"peak_rss_mib":rss()},
+        "count":len(rows),"peak_rss_mib":rss(),"current_rss_stages_mib":memory_stages},
       "candidate_vs_baseline_rtf":(pipeline_total/source_total)/(baseline_total/baseline_input),
       "case_quality":per_case,"prompt_text":prompt_text,"prompt_case":prompt_case,
       "tts_normalization":"simple English number verbalization with num2words; Pynini/WeTextProcessing not installed on ARM64 host","rows":rows}

@@ -22,6 +22,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
+      - name: Restore ARM64 model caches
+        id: model-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/modelscope
+            ~/.cache/huggingface/hub
+            ~/.cache/ctranslate2
+          key: modular-arm64-models-v1-${{ runner.arch }}
       - name: Install ARM64 inference runtimes
         run: |
           set -euo pipefail
@@ -68,6 +77,15 @@ jobs:
         run: |
           set -euo pipefail
           python -u seamless-port/modular_pipeline.py fixtures baseline-artifact reports m5-tts
+      - name: Save ARM64 model caches
+        if: always() && steps.model-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/modelscope
+            ~/.cache/huggingface/hub
+            ~/.cache/ctranslate2
+          key: modular-arm64-models-v1-${{ runner.arch }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
