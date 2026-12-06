@@ -79,9 +79,9 @@ jobs:
           from pathlib import Path
           path = Path("m5-tts/infer_onnx.py")
           source = path.read_text()
-          needle = "        options = ort.SessionOptions()\\n"
+          needle = "        options = ort.SessionOptions()\n"
           assert source.count(needle) == 1
-          path.write_text(source.replace(needle, needle + "        options.enable_cpu_mem_arena = False\\n", 1))
+          path.write_text(source.replace(needle, needle + "        options.enable_cpu_mem_arena = False\n", 1))
           PY
       - name: Run complete modular ASR MT TTS pipeline
         run: |
