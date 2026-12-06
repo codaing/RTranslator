@@ -40,9 +40,15 @@ def score(rows,key):
     chrf=CHRF();bleu=BLEU(effective_order=True)
     return {"chrf":chrf.corpus_score([r[key] for r in rows],[[r["reference"] for r in rows]]).score,
             "bleu":bleu.corpus_score([r[key] for r in rows],[[r["reference"] for r in rows]]).score}
-def translate(translator,tokenizer,text):
+def translate(translator,tokenizer,text,glossary=None):
+    translation_input=text
+    glossary_applied=[]
+    for source_term,target_term in sorted((glossary or {}).items(),key=lambda item:len(item[0]),reverse=True):
+        if source_term in translation_input:
+            translation_input=translation_input.replace(source_term,target_term)
+            glossary_applied.append(source_term)
     tokenizer.src_lang="zh"
-    source=tokenizer.convert_ids_to_tokens(tokenizer.encode(text))
+    source=tokenizer.convert_ids_to_tokens(tokenizer.encode(translation_input))
     prefix=[tokenizer.lang_code_to_token["en"]]
     result=translator.translate_batch([source],target_prefix=[prefix],beam_size=1,max_decoding_length=96,
                                       repetition_penalty=1.1,no_repeat_ngram_size=3,return_scores=True)
@@ -50,7 +56,7 @@ def translate(translator,tokenizer,text):
     value=tokenizer.decode(tokenizer.convert_tokens_to_ids(ids),skip_special_tokens=True).strip()
     if not value:raise ValueError("empty M2M100 translation")
     score=float(result[0].scores[0])
-    return value,score,score/max(1,len(ids))
+    return value,score,score/max(1,len(ids)),translation_input,glossary_applied
 def english_normalize(text,*,lang="English",accent=None,cache_dir=None):
     # ARM64 PyPI has no Pynini 2.1.7 wheel; use explicit number verbalization
     # for this screen instead of silently importing the unavailable WFST TN.
@@ -63,8 +69,9 @@ def english_normalize(text,*,lang="English",accent=None,cache_dir=None):
         return num2words(int(raw))
     return re.sub(r"(?<![A-Za-z0-9])\d[\d,]*(?:\.\d+)?(?![A-Za-z0-9])",verbalize,text)
 
-def run(fixtures,baseline_artifact,out,m5_repo):
+def run(fixtures,baseline_artifact,out,m5_repo,glossary_json=None):
     fixtures,baseline_artifact,out,m5_repo=map(Path,(fixtures,baseline_artifact,out,m5_repo))
+    glossary=json.loads(Path(glossary_json).read_text()) if glossary_json else {}
     out.mkdir(parents=True,exist_ok=True)
     memory_stages={}
     manifest=json.loads((fixtures/"manifest.json").read_text())
@@ -170,7 +177,7 @@ SenseVoiceSmall(sys.argv[1],batch_size=1,quantize=True)
         source_wav=out/(label+"-source.wav")
         sf.write(source_wav,raw.astype(np.float32)/32768.,16000,subtype="PCM_16")
         source_text,asr_s=transcribe(asr,rich_transcription_postprocess,source_wav,"zh")
-        t=time.perf_counter();translated,mt_score,mt_score_per_token=translate(translator,tokenizer,source_text);mt_s=time.perf_counter()-t
+        t=time.perf_counter();translated,mt_score,mt_score_per_token,translation_input,glossary_applied=translate(translator,tokenizer,source_text,glossary);mt_s=time.perf_counter()-t
         t=time.perf_counter()
         chunks=list(tts.generate(translated,str(prompt_wav),prompt_text,lang="English",
                                  seed=1234,max_frames=500,stream=True,chunk_frames=8))
@@ -186,7 +193,8 @@ SenseVoiceSmall(sys.argv[1],batch_size=1,quantize=True)
         baseline_spoken=baseline_text_by_case[label]
         base_asr_s=baseline_asr_times[label]
         rows.append({"case":label,"source":c["source"],"reference":c["reference"],
-          "source_asr":source_text,"translation":translated,"mt_score":mt_score,
+          "source_asr":source_text,"translation_input":translation_input,"glossary_applied":glossary_applied,
+          "translation":translated,"mt_score":mt_score,
           "mt_score_per_token":mt_score_per_token,"spoken_asr":spoken,
           "baseline_spoken_asr":baseline_spoken,"input_seconds":c["input_seconds"],
           "asr_seconds":asr_s,"mt_seconds":mt_s,"tts_seconds":tts_s,
@@ -225,6 +233,7 @@ SenseVoiceSmall(sys.argv[1],batch_size=1,quantize=True)
     result={"scope":"ARM64 host offline/chunked alternative; no Pixel or simultaneous-translation claim",
       "translation_decode":{"beam_size":1,"max_decoding_length":96,
         "repetition_penalty":1.1,"no_repeat_ngram_size":3},
+      "translation_glossary":{"enabled":bool(glossary),"entries":glossary},
       "models":{"sensevoice":"ModelScope iic/SenseVoiceSmall resolved snapshot",
         "m2m100":"facebook/m2m100_418M -> CTranslate2 INT8",
         "m5_tts":"ASLP-lab/M5-TTS-50M-ONNX@6a00949",
@@ -258,4 +267,5 @@ SenseVoiceSmall(sys.argv[1],batch_size=1,quantize=True)
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     for k in ("fixtures","baseline_artifact","out","m5_repo"):p.add_argument(k)
+    p.add_argument("--glossary-json")
     run(**vars(p.parse_args()))

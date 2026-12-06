@@ -89,7 +89,7 @@ jobs:
       - name: Run complete modular ASR MT TTS pipeline
         run: |
           set -euo pipefail
-          python -u seamless-port/modular_pipeline.py fixtures baseline-artifact reports m5-tts
+          python -u seamless-port/modular_pipeline.py fixtures baseline-artifact reports m5-tts --glossary-json seamless-port/zh-en-glossary.json
       - name: Save ARM64 model caches
         if: always() && steps.model-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
