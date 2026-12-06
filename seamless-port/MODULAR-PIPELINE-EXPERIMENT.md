@@ -106,3 +106,9 @@ Run 47643864518 retained the glossary quality pass and memory pass but missed th
 
 ### Tenth ARM64 iteration plan
 Increase M5 generation `chunk_frames` to 32 and enable ONNX Runtime intra-op spinning (the upstream M5 runtime explicitly disables it). The M5 backbone and depth-frame sessions make many short sequential ONNX calls; keeping the intra-op pool awake may reduce thread wake-up overhead. Preserve the memory-arena disablement, M2M100 glossary, fixed prompt-code cache, all six fixtures, and unchanged quality/speed/memory gates. This is a diagnostic throughput setting, not yet a production default.
+
+### Tenth ARM64 run results (2026-12-06): 32-frame chunks and intra-op spinning
+Run 47648612145 improved candidate processing to 59.77 s for 71.64 s of source audio (RTF 0.834, versus 0.884 on the 16-frame run). Peak RSS was 4361.7 MiB, below the 4608 MiB limit but with only 246 MiB of headroom. All six TTS outputs reached EOS and the glossary-assisted quality screen passed (translation chrF 43.38 / BLEU 12.18; spoken chrF 37.04 / BLEU 7.94). The absolute speed gate still failed (<0.8 required). The intra-op spinning + 32-frame chunk change therefore helped, but did not fully recover real-time margin.
+
+### Eleventh ARM64 iteration plan
+Keep chunk_frames=32 and intra-op spinning. Optimize the per-frame M5 sampling-noise path: the upstream code currently creates a float64 exponential tensor on every generated frame and then casts it to float32. Use NumPy's float32 `Generator.standard_exponential` directly and apply the tiny-value floor in place. This preserves the exponential noise distribution while removing the float64 allocation/cast. Keep all quality, speed, and memory gates unchanged; verify spoken quality because the exact seeded samples may differ.
