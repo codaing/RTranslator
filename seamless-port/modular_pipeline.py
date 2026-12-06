@@ -156,7 +156,7 @@ SenseVoiceSmall(sys.argv[1],batch_size=1,quantize=True)
     import text_normalization
     text_normalization.normalize_text=english_normalize
     t=time.perf_counter()
-    tts=M5Onnx("ASLP-lab/M5-TTS-50M-ONNX",threads=4,codec_mode="cached",
+    tts=M5Onnx("ASLP-lab/M5-TTS-50M-ONNX",threads=2,codec_mode="cached",
                revision="6a00949",verify=True,device="cpu")
     tts_load_s=time.perf_counter()-t
     # The voice prompt is fixed across this six-case screen. Encode it once,
@@ -180,7 +180,7 @@ SenseVoiceSmall(sys.argv[1],batch_size=1,quantize=True)
         t=time.perf_counter();translated,mt_score,mt_score_per_token,translation_input,glossary_applied=translate(translator,tokenizer,source_text,glossary);mt_s=time.perf_counter()-t
         t=time.perf_counter()
         chunks=list(tts.generate(translated,str(prompt_wav),prompt_text,lang="English",
-                                 seed=1234,max_frames=500,stream=True,chunk_frames=64))
+                                 seed=1234,max_frames=500,stream=True,chunk_frames=32))
         tts_s=time.perf_counter()-t;stats=dict(tts.stats)
         audio=np.concatenate(chunks) if chunks else np.empty(0,np.float32)
         if not len(audio) or not np.isfinite(audio).all():raise ValueError("invalid M5 audio "+label)

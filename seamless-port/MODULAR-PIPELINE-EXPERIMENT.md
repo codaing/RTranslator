@@ -118,3 +118,9 @@ Run 47649737004 successfully applied the M5 runtime optimization: ONNX intra-op 
 
 ### Twelfth ARM64 iteration plan
 Keep the float32 sampling optimization and ONNX intra-op spinning. Increase `chunk_frames` from 32 to 64 while leaving `first_frames=4` unchanged. In the cached codec path, decoding is internally split into 32-frame decoder calls; a 64-frame generation chunk should reduce Python-level decode/yield orchestration calls without delaying the first audio chunk. Verify the same quality and memory gates and measure first-audio latency as well as total RTF.
+
+### Twelfth ARM64 run results (2026-12-06): 64-frame chunks rejected
+Run 47650330874 with chunk_frames=64 regressed to 65.65 s total / RTF 0.916 (versus 58.19 s / 0.812 on the best 32-frame run). Peak RSS was 4340.2 MiB, quality passed (translation chrF 43.58 / BLEU 12.18; spoken chrF 37.23 / BLEU 7.32), and all six outputs reached EOS. The larger chunk did not improve throughput and is rejected. Repeating the 32-frame/float32-noise/spinning configuration on run 47649737004 also produced a slower RTF of 0.904, confirming substantial hosted-runner variability.
+
+### Thirteenth ARM64 iteration plan
+Return to chunk_frames=32 and test M5 ONNX Runtime with two intra-op threads instead of four. The graph consists of many sequential backbone/depth-frame calls; a smaller per-session pool may reduce thread scheduling overhead on this ARM64 hosted runner. Preserve float32 sampling, intra-op spinning, the memory-arena setting, M2M100 glossary, and all gates. Record the runner CPU topology in the next job to contextualize the thread-count result.
