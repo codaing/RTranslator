@@ -75,7 +75,7 @@ jobs:
         run: |
           git clone https://github.com/ASLP-lab/M5-TTS.git m5-tts
           git -C m5-tts checkout 7b82cece14214243c444ae857260b60f41c169b7
-      - name: Optimize M5 ONNX runtime for ARM64 throughput
+      - name: Batch M5 sampling noise generation
         run: |
           python - <<'PY'
           from pathlib import Path
@@ -84,7 +84,7 @@ jobs:
           assert source.count("options = ort.SessionOptions()") == 1
           source = source.replace(
               "options = ort.SessionOptions()",
-              "options = ort.SessionOptions()\n        options.enable_cpu_mem_arena = False",
+              "options = ort.SessionOptions()\\n        options.enable_cpu_mem_arena = False",
               1,
           )
           spin = 'options.add_session_config_entry("session.intra_op.allow_spinning", "0")'
@@ -92,9 +92,13 @@ jobs:
           source = source.replace(spin, spin.replace('"0")', '"1")'), 1)
           rng_line = "        rng = np.random.default_rng(seed)"
           assert source.count(rng_line) == 1
-          source = source.replace(rng_line, rng_line + "\n        noise_tiny = np.finfo(np.float32).tiny", 1)
-          old_noise = "            noise = rng.exponential(size=(16, 1, self.meta[\"audio_vocab\"])).astype(np.float32)" + chr(10) + "            noise = np.maximum(noise, np.finfo(np.float32).tiny)"
-          new_noise = "            noise = rng.standard_exponential(size=(16, 1, self.meta[\"audio_vocab\"]), dtype=np.float32)" + chr(10) + "            np.maximum(noise, noise_tiny, out=noise)"
+          source = source.replace(
+              rng_line,
+              rng_line + "\\n        noise_tiny = np.finfo(np.float32).tiny\\n        noise_batch = None",
+              1,
+          )
+          old_noise = "            noise = rng.standard_exponential(size=(16, 1, self.meta[\\"audio_vocab\\"]), dtype=np.float32)" + chr(10) + "            np.maximum(noise, noise_tiny, out=noise)"
+          new_noise = "            if index % 16 == 0:" + chr(10) + "                noise_batch = rng.standard_exponential(size=(min(16, max_frames - index), 16, 1, self.meta[\\"audio_vocab\\"]), dtype=np.float32)" + chr(10) + "                np.maximum(noise_batch, noise_tiny, out=noise_batch)" + chr(10) + "            noise = noise_batch[index % 16]"
           assert source.count(old_noise) == 1
           path.write_text(source.replace(old_noise, new_noise, 1))
           PY

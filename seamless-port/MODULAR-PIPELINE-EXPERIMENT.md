@@ -130,3 +130,9 @@ Run 47651356799 tested M5 ONNX Runtime with two intra-op threads, chunk_frames=3
 
 ### Fourteenth ARM64 iteration plan
 Test six M5 intra-op threads with chunk_frames=32, float32 sampling, and intra-op spinning. Add explicit `nproc`, `lscpu`, and `os.cpu_count()` output to record the hosted runner's CPU topology. Keep all quality, speed, and memory gates unchanged. If six threads regress, return to four; do not infer a device-side speed pass from a single noisy hosted run.
+
+### Fourteenth ARM64 run results (2026-12-06): six threads rejected
+Run 47651887606 confirmed the hosted runner exposes four CPUs (`os.cpu_count() == 4`). Increasing M5 ONNX intra-op threads to six caused a severe regression: 102.48 s total / RTF 1.431, compared with 58.19 s / 0.812 on the best four-thread run. Peak RSS was 4367.3 MiB, quality passed, and all six outputs reached EOS. Six threads are rejected; return to four.
+
+### Fifteenth ARM64 iteration plan
+Return to four M5 threads and chunk_frames=32. Batch the M5 exponential sampling-noise generation in blocks of 16 frames using NumPy float32 `standard_exponential`, rather than making one RNG call per generated frame. The noise distribution and per-frame values remain sampled from the same seeded generator; the optimization reduces Python/RNG call overhead. Keep all other settings and acceptance thresholds unchanged, and re-check quality because random sample sequence grouping can affect generated audio.
