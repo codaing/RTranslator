@@ -28,19 +28,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsndfile1
           python -m pip install --upgrade pip
-          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.5.1' 'torchaudio==2.5.1'
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.6.0' 'torchaudio==2.6.0'
           python -m pip install 'numpy==1.26.4' 'scipy==1.14.1' 'soundfile==0.13.1' \
             'onnxruntime==1.20.1' 'ctranslate2==4.7.1' 'transformers==4.57.6' \
             'sentencepiece==0.2.0' 'huggingface_hub==0.36.0' 'tokenizers==0.22.1' \
             'sacrebleu==2.5.1' 'num2words==0.5.14' 'modelscope' 'funasr==1.3.26' 'funasr-onnx==0.4.1'
           python - <<'PY'
-          import platform,torch,onnxruntime,ctranslate2,transformers
+          import platform,torch,torchaudio,onnxruntime,ctranslate2,transformers
           from packaging.version import Version
           from transformers import M2M100ForConditionalGeneration, AutoTokenizer
-          print("machine",platform.machine(),"torch",torch.__version__)
+          print("machine",platform.machine(),"torch",torch.__version__,"torchaudio",torchaudio.__version__)
           print("onnxruntime",onnxruntime.__version__,"ctranslate2",ctranslate2.__version__)
           print("transformers",transformers.__version__)
           assert platform.machine().lower() in ("aarch64","arm64")
+          assert Version(torch.__version__.split("+")[0]) >= Version("2.6.0"), "Transformers blocks unsafe pickle loading on torch<2.6 because of CVE-2025-32434"
+          assert Version(torchaudio.__version__.split("+")[0]) == Version(torch.__version__.split("+")[0]), "torch and torchaudio versions must match"
           assert Version(transformers.__version__) >= Version("4.56.0"), "CTranslate2 converter uses from_pretrained(dtype=...), added in Transformers 4.56"
           assert Version(ctranslate2.__version__) >= Version("4.7.0"), "CTranslate2 4.7+ is required for the tested Transformers dtype API"
           assert M2M100ForConditionalGeneration is not None and AutoTokenizer is not None
