@@ -93,10 +93,8 @@ jobs:
           rng_line = "        rng = np.random.default_rng(seed)"
           assert source.count(rng_line) == 1
           source = source.replace(rng_line, rng_line + "\n        noise_tiny = np.finfo(np.float32).tiny", 1)
-          old_noise = """            noise = rng.exponential(size=(16, 1, self.meta["audio_vocab"])).astype(np.float32)
-            noise = np.maximum(noise, np.finfo(np.float32).tiny)"""
-          new_noise = """            noise = rng.standard_exponential(size=(16, 1, self.meta["audio_vocab"]), dtype=np.float32)
-            np.maximum(noise, noise_tiny, out=noise)"""
+          old_noise = "            noise = rng.exponential(size=(16, 1, self.meta[\"audio_vocab\"])).astype(np.float32)" + chr(10) + "            noise = np.maximum(noise, np.finfo(np.float32).tiny)"
+          new_noise = "            noise = rng.standard_exponential(size=(16, 1, self.meta[\"audio_vocab\"]), dtype=np.float32)" + chr(10) + "            np.maximum(noise, noise_tiny, out=noise)"
           assert source.count(old_noise) == 1
           path.write_text(source.replace(old_noise, new_noise, 1))
           PY
