@@ -47,7 +47,7 @@ jobs:
           python - <<'PY'
           import platform,torch,torchaudio,onnxruntime,ctranslate2,transformers
           from packaging.version import Version
-          from transformers import MarianMTModel, AutoTokenizer
+          from transformers import M2M100ForConditionalGeneration, AutoTokenizer
           print("machine",platform.machine(),"torch",torch.__version__,"torchaudio",torchaudio.__version__)
           print("onnxruntime",onnxruntime.__version__,"ctranslate2",ctranslate2.__version__)
           print("transformers",transformers.__version__)
@@ -56,7 +56,7 @@ jobs:
           assert Version(torchaudio.__version__.split("+")[0]) == Version(torch.__version__.split("+")[0]), "torch and torchaudio versions must match"
           assert Version(transformers.__version__) >= Version("4.56.0"), "CTranslate2 converter uses from_pretrained(dtype=...), added in Transformers 4.56"
           assert Version(ctranslate2.__version__) >= Version("4.7.0"), "CTranslate2 4.7+ is required for the tested Transformers dtype API"
-          assert MarianMTModel is not None and AutoTokenizer is not None
+          assert M2M100ForConditionalGeneration is not None and AutoTokenizer is not None
           assert "int8" in ctranslate2.get_supported_compute_types("cpu")
           PY
       - uses: actions/download-artifact@v4
@@ -98,7 +98,7 @@ jobs:
             ~/.cache/modelscope
             ~/.cache/huggingface/hub
             ~/.cache/ctranslate2
-          key: modular-arm64-models-v1-${{ runner.arch }}
+          key: modular-arm64-models-v2-${{ runner.arch }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

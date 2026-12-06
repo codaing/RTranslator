@@ -41,13 +41,16 @@ def score(rows,key):
     return {"chrf":chrf.corpus_score([r[key] for r in rows],[[r["reference"] for r in rows]]).score,
             "bleu":bleu.corpus_score([r[key] for r in rows],[[r["reference"] for r in rows]]).score}
 def translate(translator,tokenizer,text):
+    tokenizer.src_lang="zh"
     source=tokenizer.convert_ids_to_tokens(tokenizer.encode(text))
-    result=translator.translate_batch([source],beam_size=1,max_decoding_length=96,
-                                      repetition_penalty=1.1,no_repeat_ngram_size=3)
-    ids=result[0].hypotheses[0]
+    prefix=[tokenizer.lang_code_to_token["en"]]
+    result=translator.translate_batch([source],target_prefix=[prefix],beam_size=1,max_decoding_length=96,
+                                      repetition_penalty=1.1,no_repeat_ngram_size=3,return_scores=True)
+    ids=result[0].hypotheses[0][1:]
     value=tokenizer.decode(tokenizer.convert_tokens_to_ids(ids),skip_special_tokens=True).strip()
-    if not value:raise ValueError("empty Marian translation")
-    return value
+    if not value:raise ValueError("empty M2M100 translation")
+    score=float(result[0].scores[0])
+    return value,score,score/max(1,len(ids))
 def english_normalize(text,*,lang="English",accent=None,cache_dir=None):
     # ARM64 PyPI has no Pynini 2.1.7 wheel; use explicit number verbalization
     # for this screen instead of silently importing the unavailable WFST TN.
@@ -127,19 +130,19 @@ SenseVoiceSmall(sys.argv[1],batch_size=1,quantize=True)
 
     from transformers import AutoTokenizer
     import ctranslate2
-    ct2_dir=Path.home()/".cache"/"ctranslate2"/"opus-mt-zh-en-int8"
+    ct2_dir=Path.home()/".cache"/"ctranslate2"/"m2m100-418-int8"
     ct2_dir.parent.mkdir(parents=True,exist_ok=True)
     t=time.perf_counter()
     if not (ct2_dir/"model.bin").is_file():
-        subprocess.run(["ct2-transformers-converter","--model","Helsinki-NLP/opus-mt-zh-en",
+        subprocess.run(["ct2-transformers-converter","--model","facebook/m2m100_418M",
                         "--output_dir",str(ct2_dir),"--quantization","int8"],check=True)
     convert_s=time.perf_counter()-t
-    tokenizer=AutoTokenizer.from_pretrained("Helsinki-NLP/opus-mt-zh-en")
+    tokenizer=AutoTokenizer.from_pretrained("facebook/m2m100_418M")
     t=time.perf_counter()
     translator=ctranslate2.Translator(str(ct2_dir),device="cpu",compute_type="int8",
                                       inter_threads=1,intra_threads=4)
     mt_load_s=time.perf_counter()-t
-    memory_stages["after_marian_load"]=rss_current_mib()
+    memory_stages["after_m2m100_load"]=rss_current_mib()
 
     sys.path.insert(0,str(m5_repo))
     from infer_onnx import M5Onnx
@@ -167,7 +170,7 @@ SenseVoiceSmall(sys.argv[1],batch_size=1,quantize=True)
         source_wav=out/(label+"-source.wav")
         sf.write(source_wav,raw.astype(np.float32)/32768.,16000,subtype="PCM_16")
         source_text,asr_s=transcribe(asr,rich_transcription_postprocess,source_wav,"zh")
-        t=time.perf_counter();translated=translate(translator,tokenizer,source_text);mt_s=time.perf_counter()-t
+        t=time.perf_counter();translated,mt_score,mt_score_per_token=translate(translator,tokenizer,source_text);mt_s=time.perf_counter()-t
         t=time.perf_counter()
         chunks=list(tts.generate(translated,str(prompt_wav),prompt_text,lang="English",
                                  seed=1234,max_frames=500,stream=True,chunk_frames=8))
@@ -183,7 +186,8 @@ SenseVoiceSmall(sys.argv[1],batch_size=1,quantize=True)
         baseline_spoken=baseline_text_by_case[label]
         base_asr_s=baseline_asr_times[label]
         rows.append({"case":label,"source":c["source"],"reference":c["reference"],
-          "source_asr":source_text,"translation":translated,"spoken_asr":spoken,
+          "source_asr":source_text,"translation":translated,"mt_score":mt_score,
+          "mt_score_per_token":mt_score_per_token,"spoken_asr":spoken,
           "baseline_spoken_asr":baseline_spoken,"input_seconds":c["input_seconds"],
           "asr_seconds":asr_s,"mt_seconds":mt_s,"tts_seconds":tts_s,
           "pipeline_seconds":asr_s+mt_s+tts_s,
@@ -200,6 +204,7 @@ SenseVoiceSmall(sys.argv[1],batch_size=1,quantize=True)
         (out/"report.partial.json").write_text(json.dumps({"rows":rows},ensure_ascii=False,indent=2)+"\n")
         print(json.dumps({"case":label,"asr_s":asr_s,"mt_s":mt_s,"tts_s":tts_s,
           "first_audio_s":rows[-1]["first_audio_seconds"],"tts_rtf":stats.get("rtf"),
+          "mt_score":mt_score,"mt_score_per_token":mt_score_per_token,
           "eos":stats.get("eos")},ensure_ascii=False),flush=True)
 
     base_metrics=score(baseline_asr_rows,"text")
@@ -221,13 +226,13 @@ SenseVoiceSmall(sys.argv[1],batch_size=1,quantize=True)
       "translation_decode":{"beam_size":1,"max_decoding_length":96,
         "repetition_penalty":1.1,"no_repeat_ngram_size":3},
       "models":{"sensevoice":"ModelScope iic/SenseVoiceSmall resolved snapshot",
-        "mt":"Helsinki-NLP/opus-mt-zh-en -> CTranslate2 INT8",
+        "m2m100":"facebook/m2m100_418M -> CTranslate2 INT8",
         "m5_tts":"ASLP-lab/M5-TTS-50M-ONNX@6a00949",
         "m5_code":"ASLP-lab/M5-TTS@7b82cece14214243c444ae857260b60f41c169b7"},
       "model_load_seconds":{"sensevoice_download":asr_download_s,"sensevoice_export_subprocess":asr_export_s,
         "sensevoice_onnx_load":asr_init_s,
-        "marian_conversion":convert_s,
-        "marian_runtime":mt_load_s,"m5_tts":tts_load_s,"prompt_asr":prompt_asr_s},
+        "m2m100_conversion":convert_s,
+        "m2m100_runtime":mt_load_s,"m5_tts":tts_load_s,"prompt_asr":prompt_asr_s},
       "baseline":{"processing_seconds":baseline_total,"source_seconds":baseline_input,
         "rtf":baseline_total/baseline_input,"spoken_asr":base_metrics},
       "candidate":{"processing_seconds":pipeline_total,"source_seconds":source_total,

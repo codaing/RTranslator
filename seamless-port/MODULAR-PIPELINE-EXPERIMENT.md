@@ -85,3 +85,9 @@ The saved model cache now makes repeat runs practical: SenseVoice download was 3
 
 ### Sixth ARM64 iteration plan
 Test the pair-specialized `Helsinki-NLP/opus-mt-zh-en` Marian model in place of M2M100 for this Chinese-to-English benchmark. CTranslate2 4.7.1 has a Marian converter, and the model card reports Chinese-to-English training/evaluation and CC-BY-4.0 licensing. Keep the same six fixtures, decoder repetition controls, TTS path, and acceptance gates. Restore the existing v1 model cache as a prefix, then save the expanded cache under v2. The purpose is to see whether a smaller pair-specific MT model improves the named-entity failure and reduces translation latency; this is an experiment, not a production model change.
+
+### Sixth ARM64 run results (2026-12-06): Marian rejected
+Run 47641733728 tested `Helsinki-NLP/opus-mt-zh-en` converted to CTranslate2 INT8. It was much faster and smaller (46.16 s total, RTF 0.644, peak RSS 3687 MiB), but quality regressed: translation chrF 35.08 / BLEU 6.54 and generated-speech chrF 33.44 / BLEU 6.88, versus M2M100's 38.90 / 10.15 and 35.10 / 7.39. The per-case gate failed on both causal-01 and causal-03. Reject Marian as the replacement despite its speed advantage. Its model card is CC-BY-4.0, which would also require attribution if redistributed.
+
+### Seventh ARM64 iteration plan
+Return to M2M100 INT8 and record CTranslate2 sequence scores for each translation (`return_scores=True`) to determine whether causal-01 is a low-confidence output that could benefit from a targeted beam-search retry. Keep the current repetition controls, M5 memory optimizations, and all acceptance thresholds. Fix the model-cache save key to v2 so the Marian files and the existing M2M100/ASR/TTS files can be retained together. No production model change is authorized by these diagnostic runs.
