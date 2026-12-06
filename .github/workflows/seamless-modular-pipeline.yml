@@ -97,8 +97,8 @@ jobs:
               rng_line + "\\n        noise_tiny = np.finfo(np.float32).tiny\\n        noise_batch = None",
               1,
           )
-          old_noise = "            noise = rng.standard_exponential(size=(16, 1, self.meta[\\"audio_vocab\\"]), dtype=np.float32)" + chr(10) + "            np.maximum(noise, noise_tiny, out=noise)"
-          new_noise = "            if index % 16 == 0:" + chr(10) + "                noise_batch = rng.standard_exponential(size=(min(16, max_frames - index), 16, 1, self.meta[\\"audio_vocab\\"]), dtype=np.float32)" + chr(10) + "                np.maximum(noise_batch, noise_tiny, out=noise_batch)" + chr(10) + "            noise = noise_batch[index % 16]"
+          old_noise = '            noise = rng.standard_exponential(size=(16, 1, self.meta["audio_vocab"]), dtype=np.float32)' + chr(10) + '            np.maximum(noise, noise_tiny, out=noise)'
+          new_noise = '            if index % 16 == 0:' + chr(10) + '                noise_batch = rng.standard_exponential(size=(min(16, max_frames - index), 16, 1, self.meta["audio_vocab"]), dtype=np.float32)' + chr(10) + '                np.maximum(noise_batch, noise_tiny, out=noise_batch)' + chr(10) + '            noise = noise_batch[index % 16]'
           assert source.count(old_noise) == 1
           path.write_text(source.replace(old_noise, new_noise, 1))
           PY
