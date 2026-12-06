@@ -73,6 +73,16 @@ jobs:
         run: |
           git clone https://github.com/ASLP-lab/M5-TTS.git m5-tts
           git -C m5-tts checkout 7b82cece14214243c444ae857260b60f41c169b7
+      - name: Disable M5 ONNX CPU memory arena for bounded-RSS diagnostic
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          path = Path("m5-tts/infer_onnx.py")
+          source = path.read_text()
+          needle = "        options = ort.SessionOptions()\\n"
+          assert source.count(needle) == 1
+          path.write_text(source.replace(needle, needle + "        options.enable_cpu_mem_arena = False\\n", 1))
+          PY
       - name: Run complete modular ASR MT TTS pipeline
         run: |
           set -euo pipefail

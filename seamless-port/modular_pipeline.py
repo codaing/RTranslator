@@ -1,5 +1,5 @@
 """Host-only SenseVoice -> M2M100/CT2 -> M5-TTS ONNX feasibility screen."""
-import argparse,hashlib,json,os,re,resource,subprocess,sys,time
+import argparse,gc,hashlib,json,os,re,resource,subprocess,sys,time
 from pathlib import Path
 import numpy as np
 import soundfile as sf
@@ -92,9 +92,20 @@ def run(fixtures,baseline_artifact,out,m5_repo):
     from funasr_onnx.utils.postprocess_utils import rich_transcription_postprocess
     t=time.perf_counter();sense_dir=snapshot_download("iic/SenseVoiceSmall")
     asr_download_s=time.perf_counter()-t
+    sense_quant=Path(sense_dir)/"model_quant.onnx"
+    asr_export_s=0.0
+    if not sense_quant.is_file():
+        export_code=("import sys\\nfrom funasr_onnx import SenseVoiceSmall\\n"
+                     "SenseVoiceSmall(sys.argv[1],batch_size=1,quantize=True)\\n")
+        t=time.perf_counter()
+        subprocess.run([sys.executable,"-c",export_code,str(sense_dir)],check=True)
+        asr_export_s=time.perf_counter()-t
     t=time.perf_counter();asr=SenseVoiceSmall(sense_dir,batch_size=1,quantize=True)
     asr_init_s=time.perf_counter()-t
     memory_stages["after_sensevoice_load"]=rss_current_mib()
+    print(json.dumps({"sensevoice_download_s":asr_download_s,
+      "sensevoice_export_subprocess_s":asr_export_s,"sensevoice_onnx_load_s":asr_init_s,
+      "torch_loaded_in_benchmark_process":"torch" in sys.modules}),flush=True)
 
     # Transcribe all baseline samples first and choose the clearest English
     # reference prompt rather than assuming the first fixture is best.
@@ -138,7 +149,15 @@ def run(fixtures,baseline_artifact,out,m5_repo):
     tts=M5Onnx("ASLP-lab/M5-TTS-50M-ONNX",threads=4,codec_mode="cached",
                revision="6a00949",verify=True,device="cpu")
     tts_load_s=time.perf_counter()-t
-    memory_stages["after_m5_tts_load"]=rss_current_mib()
+    # The voice prompt is fixed across this six-case screen. Encode it once,
+    # then release the codec encoder session before generating candidate speech.
+    from infer_onnx import read_reference
+    prompt_audio=read_reference(str(prompt_wav),tts.sample_rate)
+    prompt_codes=tts.encode_reference(prompt_audio)
+    tts.sessions.pop("codec_encoder")
+    tts.encode_reference=lambda _audio:prompt_codes
+    gc.collect()
+    memory_stages["after_m5_tts_load_and_prompt_cache"]=rss_current_mib()
 
     rows=[]
     for c in manifest["cases"]:
@@ -151,7 +170,7 @@ def run(fixtures,baseline_artifact,out,m5_repo):
         t=time.perf_counter();translated=translate(translator,tokenizer,source_text);mt_s=time.perf_counter()-t
         t=time.perf_counter()
         chunks=list(tts.generate(translated,str(prompt_wav),prompt_text,lang="English",
-                                 seed=1234,max_frames=500,stream=True))
+                                 seed=1234,max_frames=500,stream=True,chunk_frames=8))
         tts_s=time.perf_counter()-t;stats=dict(tts.stats)
         audio=np.concatenate(chunks) if chunks else np.empty(0,np.float32)
         if not len(audio) or not np.isfinite(audio).all():raise ValueError("invalid M5 audio "+label)
@@ -174,6 +193,10 @@ def run(fixtures,baseline_artifact,out,m5_repo):
           "baseline_asr_seconds":base_asr_s,
           "baseline_processing_seconds":base_by_case[label]["processing_seconds"],
           "baseline_input_seconds":base_by_case[label]["input_seconds"]})
+        tts._reset_codec()
+        del chunks,audio,output16,raw,source_text,translated,spoken,baseline_spoken
+        gc.collect()
+        memory_stages["after_"+label]=rss_current_mib()
         (out/"report.partial.json").write_text(json.dumps({"rows":rows},ensure_ascii=False,indent=2)+"\n")
         print(json.dumps({"case":label,"asr_s":asr_s,"mt_s":mt_s,"tts_s":tts_s,
           "first_audio_s":rows[-1]["first_audio_seconds"],"tts_rtf":stats.get("rtf"),
@@ -201,7 +224,8 @@ def run(fixtures,baseline_artifact,out,m5_repo):
         "m2m100":"facebook/m2m100_418M -> CTranslate2 INT8",
         "m5_tts":"ASLP-lab/M5-TTS-50M-ONNX@6a00949",
         "m5_code":"ASLP-lab/M5-TTS@7b82cece14214243c444ae857260b60f41c169b7"},
-      "model_load_seconds":{"sensevoice_download":asr_download_s,"sensevoice_onnx_export_and_load":asr_init_s,
+      "model_load_seconds":{"sensevoice_download":asr_download_s,"sensevoice_export_subprocess":asr_export_s,
+        "sensevoice_onnx_load":asr_init_s,
         "m2m100_conversion":convert_s,
         "m2m100_runtime":mt_load_s,"m5_tts":tts_load_s,"prompt_asr":prompt_asr_s},
       "baseline":{"processing_seconds":baseline_total,"source_seconds":baseline_input,
