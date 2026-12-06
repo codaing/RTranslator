@@ -156,7 +156,7 @@ SenseVoiceSmall(sys.argv[1],batch_size=1,quantize=True)
     import text_normalization
     text_normalization.normalize_text=english_normalize
     t=time.perf_counter()
-    tts=M5Onnx("ASLP-lab/M5-TTS-50M-ONNX",threads=2,codec_mode="cached",
+    tts=M5Onnx("ASLP-lab/M5-TTS-50M-ONNX",threads=6,codec_mode="cached",
                revision="6a00949",verify=True,device="cpu")
     tts_load_s=time.perf_counter()-t
     # The voice prompt is fixed across this six-case screen. Encode it once,

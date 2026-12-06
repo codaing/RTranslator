@@ -124,3 +124,9 @@ Run 47650330874 with chunk_frames=64 regressed to 65.65 s total / RTF 0.916 (ver
 
 ### Thirteenth ARM64 iteration plan
 Return to chunk_frames=32 and test M5 ONNX Runtime with two intra-op threads instead of four. The graph consists of many sequential backbone/depth-frame calls; a smaller per-session pool may reduce thread scheduling overhead on this ARM64 hosted runner. Preserve float32 sampling, intra-op spinning, the memory-arena setting, M2M100 glossary, and all gates. Record the runner CPU topology in the next job to contextualize the thread-count result.
+
+### Thirteenth ARM64 run results (2026-12-06): two M5 threads rejected
+Run 47651356799 tested M5 ONNX Runtime with two intra-op threads, chunk_frames=32, intra-op spinning, and float32 sampling. It regressed to 87.58 s total / RTF 1.222 (versus 58.19 s / 0.812 on the best four-thread run). Peak RSS was 4361.9 MiB, all six outputs reached EOS, and quality passed. Two threads are too few for this model/runner combination.
+
+### Fourteenth ARM64 iteration plan
+Test six M5 intra-op threads with chunk_frames=32, float32 sampling, and intra-op spinning. Add explicit `nproc`, `lscpu`, and `os.cpu_count()` output to record the hosted runner's CPU topology. Keep all quality, speed, and memory gates unchanged. If six threads regress, return to four; do not infer a device-side speed pass from a single noisy hosted run.

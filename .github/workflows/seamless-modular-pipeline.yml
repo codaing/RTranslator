@@ -98,6 +98,11 @@ jobs:
           assert source.count(old_noise) == 1
           path.write_text(source.replace(old_noise, new_noise, 1))
           PY
+      - name: Record ARM64 runner CPU topology
+        run: |
+          echo "nproc: $(nproc)"
+          lscpu
+          python -c "import os; print('os.cpu_count:', os.cpu_count())"
       - name: Run complete modular ASR MT TTS pipeline
         run: |
           set -euo pipefail
