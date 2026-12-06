@@ -94,3 +94,9 @@ Return to M2M100 INT8 and record CTranslate2 sequence scores for each translatio
 
 ### Seventh ARM64 iteration plan: terminology-assisted diagnostic
 M2M100 sequence scores show causal-01 is not a low-confidence decoding case (mean score per token -0.0248, compared with -0.0193 for causal-02 and -0.0450 for causal-03). A beam-size retry is therefore unlikely to repair the named-entity substitutions. Add an optional glossary input and run a separate terminology-assisted diagnostic with a small Chinese-English historical-name glossary (Takatsukasa, Takatsukasa Road, Heiankyo, Zhu De, Northern Expedition). This is explicitly a domain-glossary experiment: keep the no-glossary M2M100 scores as the general baseline, report which terms were applied, and do not claim general model quality or change the production model based on this six-case glossary-only result.
+
+### Eighth ARM64 run results (2026-12-06): glossary-assisted quality pass
+Run 47643164300 applied the optional glossary to causal-01 only (terms applied: `英司小路`, `平安京`, `英司`, `朱德`, `北伐`). Translation chrF improved from 34.74 to 60.03 and generated-speech chrF from 32.00 to 39.20 for that case. Overall translation reached chrF 43.38 / BLEU 12.18 and generated speech reached chrF 37.00 / BLEU 7.94. All six cases passed the existing quality gate; memory passed at 4110.9 MiB. Speed did not: 64.95 s total, RTF 0.907. The glossary is a manually curated, domain-specific aid; this is not a no-glossary general translation-quality pass.
+
+### Ninth ARM64 iteration plan
+Keep M2M100, the glossary option, the M5 memory settings, and all acceptance thresholds. Increase M5 generation `chunk_frames` from 8 to 16 to reduce repeated decoder-call overhead and recover the speed margin. Measure whether the larger chunk improves TTS throughput without increasing peak RSS beyond 4608 MiB or degrading spoken quality.
