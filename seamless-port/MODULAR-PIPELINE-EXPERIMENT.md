@@ -112,3 +112,9 @@ Run 47648612145 improved candidate processing to 59.77 s for 71.64 s of source a
 
 ### Eleventh ARM64 iteration plan
 Keep chunk_frames=32 and intra-op spinning. Optimize the per-frame M5 sampling-noise path: the upstream code currently creates a float64 exponential tensor on every generated frame and then casts it to float32. Use NumPy's float32 `Generator.standard_exponential` directly and apply the tiny-value floor in place. This preserves the exponential noise distribution while removing the float64 allocation/cast. Keep all quality, speed, and memory gates unchanged; verify spoken quality because the exact seeded samples may differ.
+
+### Eleventh ARM64 run results (2026-12-06): float32 sampling noise
+Run 47649737004 successfully applied the M5 runtime optimization: ONNX intra-op spinning enabled, CPU memory arena disabled, and per-frame exponential sampling now generates float32 directly with an in-place tiny-value floor. Candidate processing improved to 58.19 s for 71.64 s source audio (RTF 0.8122); peak RSS was 4350.2 MiB; all six outputs reached EOS. Quality passed (translation chrF 43.58 / BLEU 12.18; spoken chrF 37.23 / BLEU 7.32), as did memory. Speed narrowly missed the <0.8 requirement by 0.0122 RTF, or about 0.88 s total processing time.
+
+### Twelfth ARM64 iteration plan
+Keep the float32 sampling optimization and ONNX intra-op spinning. Increase `chunk_frames` from 32 to 64 while leaving `first_frames=4` unchanged. In the cached codec path, decoding is internally split into 32-frame decoder calls; a 64-frame generation chunk should reduce Python-level decode/yield orchestration calls without delaying the first audio chunk. Verify the same quality and memory gates and measure first-audio latency as well as total RTF.
