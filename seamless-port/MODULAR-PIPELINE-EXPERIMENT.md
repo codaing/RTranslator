@@ -100,3 +100,9 @@ Run 47643164300 applied the optional glossary to causal-01 only (terms applied: 
 
 ### Ninth ARM64 iteration plan
 Keep M2M100, the glossary option, the M5 memory settings, and all acceptance thresholds. Increase M5 generation `chunk_frames` from 8 to 16 to reduce repeated decoder-call overhead and recover the speed margin. Measure whether the larger chunk improves TTS throughput without increasing peak RSS beyond 4608 MiB or degrading spoken quality.
+
+### Ninth ARM64 run results (2026-12-06): 16-frame chunks
+Run 47643864518 retained the glossary quality pass and memory pass but missed the speed gate. Candidate processing was 63.35 s for 71.64 s of source audio (RTF 0.884); peak RSS was 4140.3 MiB; all six TTS outputs reached EOS. Aggregate translation was chrF 43.38 / BLEU 12.18 and generated-speech ASR was chrF 37.05 / BLEU 7.94. The chunk-size increase from 8 to 16 improved RTF from 0.907 to 0.884 and processing by about 1.60 s, but remains above the required <0.8.
+
+### Tenth ARM64 iteration plan
+Increase M5 generation `chunk_frames` to 32 and enable ONNX Runtime intra-op spinning (the upstream M5 runtime explicitly disables it). The M5 backbone and depth-frame sessions make many short sequential ONNX calls; keeping the intra-op pool awake may reduce thread wake-up overhead. Preserve the memory-arena disablement, M2M100 glossary, fixed prompt-code cache, all six fixtures, and unchanged quality/speed/memory gates. This is a diagnostic throughput setting, not yet a production default.

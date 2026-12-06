@@ -75,15 +75,18 @@ jobs:
         run: |
           git clone https://github.com/ASLP-lab/M5-TTS.git m5-tts
           git -C m5-tts checkout 7b82cece14214243c444ae857260b60f41c169b7
-      - name: Disable M5 ONNX CPU memory arena for bounded-RSS diagnostic
+      - name: Enable ONNX Runtime intra-op spinning for throughput diagnostic
         run: |
           python - <<'PY'
           from pathlib import Path
           path = Path("m5-tts/infer_onnx.py")
           lines = path.read_text().splitlines(keepends=True)
-          matches = [i for i, line in enumerate(lines) if line.strip() == "options = ort.SessionOptions()"]
-          assert len(matches) == 1
-          lines.insert(matches[0] + 1, "        options.enable_cpu_mem_arena = False" + chr(10))
+          arena = [i for i, line in enumerate(lines) if line.strip() == "options = ort.SessionOptions()"]
+          spin = [i for i, line in enumerate(lines) if line.strip() == 'options.add_session_config_entry("session.intra_op.allow_spinning", "0")']
+          assert len(arena) == 1 and len(spin) == 1
+          lines.insert(arena[0] + 1, "        options.enable_cpu_mem_arena = False" + chr(10))
+          spin[0] += 1
+          lines[spin[0]] = lines[spin[0]].replace('"0")', '"1")')
           path.write_text("".join(lines))
           PY
       - name: Run complete modular ASR MT TTS pipeline
